@@ -10,6 +10,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+mod campaign;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const MAX_BRIEF: u64 = 262_144;
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
@@ -376,7 +378,7 @@ fn verify(output: &Path) -> Result<()> {
 fn run() -> Result<()> {
     use std::{ffi::OsStr, io::Write};
     let a: Vec<_> = env::args_os().skip(1).collect();
-    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY";
+    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json";
     match a.as_slice() {
         [verb] if verb == "--help" || verb == "-h" => println!("{usage}"),
         [verb, b] if verb == "plan" => {
@@ -395,6 +397,13 @@ fn run() -> Result<()> {
             let b = parse_brief(&read_limited(Path::new(b), MAX_BRIEF)?)?;
             bundle(&b, Path::new(o), tool)?;
             println!("Bundle complete");
+        }
+        [verb, b] if verb == "review-campaign" => {
+            let data = read_limited(Path::new(b), MAX_BRIEF)
+                .map_err(|_| "campaign packet must be a bounded local regular file")?;
+            let packet = serde_json::from_slice(&data)
+                .map_err(|_| "invalid campaign packet JSON or schema")?;
+            std::io::stdout().write_all(&format_json(&campaign::review(&packet))?)?;
         }
         [verb, o] if verb == "verify" => {
             verify(Path::new(o))?;

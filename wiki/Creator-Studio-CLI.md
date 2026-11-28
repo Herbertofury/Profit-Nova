@@ -39,3 +39,26 @@ The app invokes the named, explicitly selected Typst program with fixed argument
 [The schema](../brief-v1.schema.json) and [original example](../examples/backup-restore-spot-check.json) define the version 1 contract. Keep fields single-line, nonempty, and free of invisible control characters. Keep a rights note on the brief and approve realistic synthetic media disclosures before publishing anywhere.
 
 `cargo test --locked` exercises the real CLI with isolated files and no network or accounts. Set `PROFIT_NOVA_TYPST` to a trusted local executable to also exercise actual PDF generation and repeatability. The tested Linux fixture used Rust 1.100.0 and pinned Typst 0.15.1. Build/run is not yet verified on Windows.
+
+## Review a clipping campaign packet offline
+
+```sh
+cargo run --locked -- review-campaign examples/clip-campaign-review.json
+```
+
+The bundled packet is synthetic. Use a private copy for real work and verify
+the original source, approval, current campaign rules, posting account and
+platform timestamp outside Profit Nova. The command checks local attestations:
+source asset and clip revision SHA-256, rights for the precise campaign and
+destination, expiry, draft approval before publishing, and known submission
+receipts. Use provider-issued stable post IDs, not video URLs or display names.
+It applies the packet's submission window using UTC epoch seconds, not the
+computer clock, so boundary cases can be replayed deterministically.
+
+A result of `within-recorded-window` only means the packet passes these local
+checks as of its supplied timestamp. It does not contact a provider, verify
+a license, open or post anything, check remaining campaign budget, submit a
+link, or establish payout. It does not maintain a shared receipt ledger yet;
+omitted evidence cannot be discovered. Keep publishing, submission, final
+approval and settled cash distinct. For a real Content Rewards campaign, see
+[the current creator terms](https://contentrewards.com/terms).
