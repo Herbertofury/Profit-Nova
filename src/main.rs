@@ -11,6 +11,7 @@ use std::{
 };
 
 mod campaign;
+mod clip;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const MAX_BRIEF: u64 = 262_144;
@@ -378,7 +379,7 @@ fn verify(output: &Path) -> Result<()> {
 fn run() -> Result<()> {
     use std::{ffi::OsStr, io::Write};
     let a: Vec<_> = env::args_os().skip(1).collect();
-    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json";
+    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json | render-clip RIGHTS.json SOURCE.mp4 NEW.mp4 --ffmpeg EXECUTABLE --ffprobe EXECUTABLE";
     match a.as_slice() {
         [verb] if verb == "--help" || verb == "-h" => println!("{usage}"),
         [verb, b] if verb == "plan" => {
@@ -404,6 +405,25 @@ fn run() -> Result<()> {
             let packet = serde_json::from_slice(&data)
                 .map_err(|_| "invalid campaign packet JSON or schema")?;
             std::io::stdout().write_all(&format_json(&campaign::review(&packet))?)?;
+        }
+        [
+            verb,
+            packet,
+            source,
+            output,
+            ffmpeg_arg,
+            ffmpeg,
+            ffprobe_arg,
+            ffprobe,
+        ] if verb == "render-clip" && ffmpeg_arg == "--ffmpeg" && ffprobe_arg == "--ffprobe" => {
+            let receipt = clip::run(
+                Path::new(packet),
+                Path::new(source),
+                Path::new(output),
+                Path::new(ffmpeg),
+                Path::new(ffprobe),
+            )?;
+            std::io::stdout().write_all(&format_json(&receipt)?)?;
         }
         [verb, o] if verb == "verify" => {
             verify(Path::new(o))?;
