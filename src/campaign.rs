@@ -2,7 +2,7 @@
 //! Records are attestations, not authenticated provider events.
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Destination {
     platform: Platform,
@@ -15,7 +15,7 @@ impl Destination {
     }
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum Platform {
     Youtube,

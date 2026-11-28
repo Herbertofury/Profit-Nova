@@ -11,6 +11,7 @@ use std::{
 };
 
 mod campaign;
+mod captions;
 mod clip;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -189,7 +190,7 @@ fn escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 fn timestamp(s: u32) -> String {
-    format!("{:02}:{:02}:{:02}.000", s / 3600, (s / 60) % 60, s % 60)
+    captions::timestamp(u64::from(s) * 1000)
 }
 fn files(b: &Brief) -> Result<BTreeMap<String, Vec<u8>>> {
     let mut shot_list = format!(
@@ -379,7 +380,7 @@ fn verify(output: &Path) -> Result<()> {
 fn run() -> Result<()> {
     use std::{ffi::OsStr, io::Write};
     let a: Vec<_> = env::args_os().skip(1).collect();
-    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json | render-clip RIGHTS.json SOURCE.mp4 NEW.mp4 --ffmpeg EXECUTABLE --ffprobe EXECUTABLE";
+    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json | render-clip RIGHTS.json SOURCE.mp4 NEW.mp4 --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | export-captions RIGHTS.json RENDER.json CLIP.mp4 TRANSCRIPT.json NEW.vtt --approved-transcript-sha256 HASH";
     match a.as_slice() {
         [verb] if verb == "--help" || verb == "-h" => println!("{usage}"),
         [verb, b] if verb == "plan" => {
@@ -422,6 +423,28 @@ fn run() -> Result<()> {
                 Path::new(output),
                 Path::new(ffmpeg),
                 Path::new(ffprobe),
+            )?;
+            std::io::stdout().write_all(&format_json(&receipt)?)?;
+        }
+        [
+            verb,
+            rights,
+            render,
+            media,
+            transcript,
+            output,
+            option,
+            digest,
+        ] if verb == "export-captions" && option == "--approved-transcript-sha256" => {
+            let receipt = captions::run(
+                Path::new(rights),
+                Path::new(render),
+                Path::new(media),
+                Path::new(transcript),
+                Path::new(output),
+                digest
+                    .to_str()
+                    .ok_or("approved transcript SHA-256 must be lowercase hexadecimal")?,
             )?;
             std::io::stdout().write_all(&format_json(&receipt)?)?;
         }

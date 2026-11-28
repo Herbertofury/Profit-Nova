@@ -63,18 +63,18 @@ struct Rights {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Packet {
+pub(super) struct Packet {
     schema_version: u8,
     campaign_id: String,
     source_asset_sha256: String,
     destination: campaign::Destination,
-    start_ms: u64,
+    pub(super) start_ms: u64,
     end_ms: u64,
     rights: Rights,
 }
 
 impl Packet {
-    fn approved_duration(&self, now: u64) -> Result<u64> {
+    pub(super) fn approved_duration(&self, now: u64) -> Result<u64> {
         let duration = self
             .end_ms
             .checked_sub(self.start_ms)
@@ -109,6 +109,22 @@ impl Packet {
             return fail("rights review is future-dated, not yet valid, or expired");
         }
         Ok(duration)
+    }
+
+    fn scope_sha256(&self, revision: &str, caption_duration_ms: u64) -> Result<String> {
+        // A domain-tagged, stable serialization of the reviewed render scope.
+        // This is a local consistency fingerprint, not a signature.
+        let scope = serde_json::to_vec(&(
+            "profit-nova-clip-caption-scope-v1",
+            &self.campaign_id,
+            &self.source_asset_sha256,
+            &self.destination,
+            self.start_ms,
+            self.end_ms,
+            revision,
+            caption_duration_ms,
+        ))?;
+        Ok(format!("{:x}", Sha256::digest(scope)))
     }
 }
 
@@ -159,23 +175,25 @@ impl Probe {
     }
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Receipt {
     schema_version: u8,
-    status: &'static str,
-    review_basis: &'static str,
+    status: String,
+    review_basis: String,
     width: u32,
     height: u32,
     duration_ms: u64,
+    pub(super) caption_duration_ms: u64,
     bytes: u64,
-    clip_revision_sha256: String,
+    pub(super) clip_revision_sha256: String,
+    pub(super) clip_scope_sha256: String,
     provider_contacted: bool,
     published: bool,
     payout_verified: bool,
 }
 
-fn local_path(path: &Path) -> Result<PathBuf> {
+pub(super) fn local_path(path: &Path) -> Result<PathBuf> {
     // Classify URL-shaped input before path components can reinterpret the colon
     // as a Windows alternate data stream. A single-letter drive is not a scheme.
     if path
@@ -253,7 +271,7 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         // Never recursive-clean user paths or follow arbitrary child filenames.
-        for name in ["source.mp4", "clip.mp4"] {
+        for name in ["source.mp4", "clip.mp4", "captions.vtt"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -352,7 +370,7 @@ fn probe(path: &Path, work: &Path, leaf: &str) -> Result<Probe> {
     serde_json::from_slice(&bytes).map_err(|_| "invalid media probe result".into())
 }
 
-fn epoch_now() -> Result<u64> {
+pub(super) fn epoch_now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "invalid system clock")?
@@ -493,27 +511,65 @@ fn render(path: &Path, work: &Path, start: u64, duration: u64) -> Result<()> {
     Ok(())
 }
 
-pub fn run(
-    packet_file: &Path,
-    source: &Path,
-    output: &Path,
-    ffmpeg: &Path,
-    ffprobe: &Path,
-) -> Result<Receipt> {
-    let packet_data = read_limited(&local_path(packet_file)?, MAX_PACKET)
+pub(super) fn load_packet(path: &Path) -> Result<Packet> {
+    let packet_data = read_limited(&local_path(path)?, MAX_PACKET)
         .map_err(|_| "render packet must be a bounded local regular file")?;
-    let packet: Packet =
-        serde_json::from_slice(&packet_data).map_err(|_| "invalid render packet JSON or schema")?;
-    let duration = packet.approved_duration(epoch_now()?)?;
+    serde_json::from_slice(&packet_data).map_err(|_| "invalid render packet JSON or schema".into())
+}
 
-    if !mp4_path(source) || !mp4_path(output) {
-        return fail("source and destination must be local .mp4 files");
+pub(super) fn verify_render(
+    packet: &Packet,
+    receipt_path: &Path,
+    media: &Path,
+    approved_duration_ms: u64,
+) -> Result<Receipt> {
+    let data = read_limited(&local_path(receipt_path)?, MAX_PACKET)
+        .map_err(|_| "render receipt must be a bounded local regular file")?;
+    let receipt: Receipt = serde_json::from_slice(&data)
+        .map_err(|_| "render receipt lacks caption binding; use a new render receipt")?;
+    if receipt.schema_version != 1
+        || receipt.status != "rendered-local-draft"
+        || receipt.review_basis != "local-attestations-not-provider-verified"
+        || receipt.provider_contacted
+        || receipt.published
+        || receipt.payout_verified
+        || (receipt.width, receipt.height) != (WIDTH, HEIGHT)
+        || !campaign::digest(&receipt.clip_revision_sha256)
+        || receipt.duration_ms.abs_diff(approved_duration_ms) > 50
+        || !(1..=receipt.duration_ms.min(approved_duration_ms))
+            .contains(&receipt.caption_duration_ms)
+        || receipt.caption_duration_ms.abs_diff(approved_duration_ms) > 50
+        || receipt.clip_scope_sha256
+            != packet.scope_sha256(&receipt.clip_revision_sha256, receipt.caption_duration_ms)?
+    {
+        return fail(
+            "render receipt does not match the reviewed campaign, source, destination and interval",
+        );
     }
-    let source = local_path(source)?;
-    let output_name = output
-        .file_name()
-        .ok_or("output needs a fresh MP4 filename")?;
-    if output_name.to_string_lossy().contains(':') {
+    if !mp4_path(media) {
+        return fail("captioning requires the exact rendered local MP4");
+    }
+    let (size, revision) = digest_copy(
+        checked_file(&local_path(media)?, MAX_OUTPUT)?,
+        io::sink(),
+        MAX_OUTPUT,
+    )?;
+    if size != receipt.bytes || revision != receipt.clip_revision_sha256 {
+        return fail("rendered clip bytes differ from the receipt");
+    }
+    Ok(receipt)
+}
+
+fn fresh_path(output: &Path, extension: &str, label: &str) -> Result<(PathBuf, PathBuf)> {
+    if !output
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+    {
+        return fail(&format!("output needs a fresh {label} filename"));
+    }
+    let name = output.file_name().ok_or("output needs a fresh filename")?;
+    if name.to_string_lossy().contains(':') {
         return fail("invalid output filename");
     }
     let parent = local_path(
@@ -522,12 +578,48 @@ pub fn run(
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new(".")),
     )?;
-    let output = parent.join(output_name);
+    let output = parent.join(name);
     if !parent.is_dir()
         || !matches!(fs::symlink_metadata(&output), Err(ref e) if e.kind() == io::ErrorKind::NotFound)
     {
-        return fail("destination must be a new MP4 in an existing local directory");
+        return fail(&format!(
+            "destination must be a new {label} in an existing local directory"
+        ));
     }
+    Ok((parent, output))
+}
+
+fn promote(stage_file: &Path, output: &Path, label: &str) -> Result<()> {
+    // Same-parent hard link is an atomic create-only commit. Never use a clobbering rename.
+    fs::hard_link(stage_file, output).map_err(|_| {
+        format!("could not publish a new {label} atomically; destination exists or its filesystem does not support local hard links").into()
+    })
+}
+
+pub(super) fn write_caption_sidecar(packet: &Packet, output: &Path, body: &[u8]) -> Result<()> {
+    let (parent, output) = fresh_path(output, "vtt", "WebVTT")?;
+    let stage = Stage::create(&parent)?;
+    let staged = stage.0.join("captions.vtt");
+    crate::write_new(&staged, body)?;
+    packet.approved_duration(epoch_now()?)?;
+    promote(&staged, &output, "WebVTT")
+}
+
+pub fn run(
+    packet_file: &Path,
+    source: &Path,
+    output: &Path,
+    ffmpeg: &Path,
+    ffprobe: &Path,
+) -> Result<Receipt> {
+    let packet = load_packet(packet_file)?;
+    let duration = packet.approved_duration(epoch_now()?)?;
+
+    if !mp4_path(source) || !mp4_path(output) {
+        return fail("source and destination must be local .mp4 files");
+    }
+    let source = local_path(source)?;
+    let (parent, output) = fresh_path(output, "mp4", "MP4")?;
     let source = checked_file(&source, MAX_SOURCE)?;
     let ffmpeg = verify_tool(ffmpeg, "ffmpeg", "ffmpeg.exe")?;
     let ffprobe = verify_tool(ffprobe, "ffprobe", "ffprobe.exe")?;
@@ -548,36 +640,42 @@ pub fn run(
     let media = probe(&ffprobe, &stage.0, "clip.mp4")?;
     let (v, a) = media.av()?;
     let actual = millis(&media.format.duration)?;
+    let verified_lengths = [
+        Some(actual),
+        v.duration.as_deref().map(millis).transpose()?,
+        a.duration.as_deref().map(millis).transpose()?,
+    ];
     if v.width != Some(WIDTH)
         || v.height != Some(HEIGHT)
         || v.sample_aspect_ratio.as_deref() != Some("1:1")
         || v.avg_frame_rate.as_deref() != Some("30/1")
         || media.format.start_time.as_deref().map(millis).transpose()? != Some(0)
-        || [
-            Some(actual),
-            v.duration.as_deref().and_then(|s| millis(s).ok()),
-            a.duration.as_deref().and_then(|s| millis(s).ok()),
-        ]
-        .into_iter()
-        .any(|t| t.is_none_or(|ms| ms.abs_diff(duration) > 50))
+        || verified_lengths
+            .into_iter()
+            .any(|t| t.is_none_or(|ms| ms.abs_diff(duration) > 50))
     {
         return fail("rendered media failed geometry, frame rate, or duration verification");
     }
+    let caption_duration_ms = verified_lengths
+        .into_iter()
+        .flatten()
+        .fold(duration, u64::min);
     let (bytes, clip_revision_sha256) = digest_copy(clip, io::sink(), MAX_OUTPUT)?;
+    let clip_scope_sha256 = packet.scope_sha256(&clip_revision_sha256, caption_duration_ms)?;
     OpenOptions::new().write(true).open(&rendered)?.sync_all()?;
     packet.approved_duration(epoch_now()?)?;
-    // Same-parent hard link publishes a complete file in one create-only step.
-    // On filesystems without hard links, fail closed instead of racing with rename.
-    fs::hard_link(rendered, output).map_err(|_| "could not publish a new MP4 atomically; destination exists or its filesystem does not support local hard links")?;
+    promote(&rendered, &output, "MP4")?;
     Ok(Receipt {
         schema_version: 1,
-        status: "rendered-local-draft",
-        review_basis: "local-attestations-not-provider-verified",
+        status: "rendered-local-draft".into(),
+        review_basis: "local-attestations-not-provider-verified".into(),
         width: WIDTH,
         height: HEIGHT,
         duration_ms: actual,
+        caption_duration_ms,
         bytes,
         clip_revision_sha256,
+        clip_scope_sha256,
         provider_contacted: false,
         published: false,
         payout_verified: false,
