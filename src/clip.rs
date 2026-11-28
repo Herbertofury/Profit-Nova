@@ -111,6 +111,19 @@ impl Packet {
         Ok(duration)
     }
 
+    pub(super) fn draft_approval(
+        &self,
+        revision_sha256: &str,
+        approved_at_unix: u64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "campaignId": self.campaign_id,
+            "revisionSha256": revision_sha256,
+            "destination": self.destination,
+            "approvedAtUnix": approved_at_unix,
+        })
+    }
+
     fn scope_sha256(&self, revision: &str, caption_duration_ms: u64) -> Result<String> {
         // A domain-tagged, stable serialization of the reviewed render scope.
         // This is a local consistency fingerprint, not a signature.
@@ -271,7 +284,7 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         // Never recursive-clean user paths or follow arbitrary child filenames.
-        for name in ["source.mp4", "clip.mp4", "captions.vtt"] {
+        for name in ["source.mp4", "clip.mp4", "captions.vtt", "handoff.json"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -596,13 +609,26 @@ fn promote(stage_file: &Path, output: &Path, label: &str) -> Result<()> {
     })
 }
 
-pub(super) fn write_caption_sidecar(packet: &Packet, output: &Path, body: &[u8]) -> Result<()> {
-    let (parent, output) = fresh_path(output, "vtt", "WebVTT")?;
+pub(super) enum Export {
+    Captions,
+    Handoff,
+}
+pub(super) fn write_export(
+    packet: &Packet,
+    kind: Export,
+    output: &Path,
+    body: &[u8],
+) -> Result<()> {
+    let (extension, label, leaf) = match kind {
+        Export::Captions => ("vtt", "WebVTT", "captions.vtt"),
+        Export::Handoff => ("json", "handoff JSON", "handoff.json"),
+    };
+    let (parent, output) = fresh_path(output, extension, label)?;
     let stage = Stage::create(&parent)?;
-    let staged = stage.0.join("captions.vtt");
+    let staged = stage.0.join(leaf);
     crate::write_new(&staged, body)?;
     packet.approved_duration(epoch_now()?)?;
-    promote(&staged, &output, "WebVTT")
+    promote(&staged, &output, label)
 }
 
 pub fn run(

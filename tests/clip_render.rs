@@ -426,6 +426,186 @@ fn exercise_captions(f: &Fixture, render: &Value, source_sha: &str, ffprobe: &Pa
     assert_eq!(fs::read(f.path("render.json")).unwrap(), original_receipt);
     assert_eq!(fs::read(f.path("draft.mp4")).unwrap(), original_video);
     f.assert_no_stage();
+    exercise_handoff(f, render, &report);
+}
+
+fn handoff_cli(f: &Fixture, output: &str, review: &Value, supplied: Option<&str>) -> Output {
+    let bytes = serde_json::to_vec(review).unwrap();
+    fs::write(f.path("review.json"), &bytes).unwrap();
+    let exact = format!("{:x}", Sha256::digest(bytes));
+    Command::new(env!("CARGO_BIN_EXE_profit-nova"))
+        .current_dir(&f.0)
+        .args([
+            "prepare-clip-handoff",
+            "rights.json",
+            "render.json",
+            "draft.mp4",
+            "captions.json",
+            "captions.vtt",
+            "review.json",
+            output,
+            "--review-sha256",
+            supplied.unwrap_or(&exact),
+        ])
+        .output()
+        .unwrap()
+}
+
+fn exercise_handoff(f: &Fixture, render: &Value, caption_receipt: &Value) {
+    let receipt_bytes = serde_json::to_vec(&caption_receipt).unwrap();
+    fs::write(f.path("captions.json"), &receipt_bytes).unwrap();
+    let time = now();
+    let review = json!({
+        "schemaVersion": 1,
+        "clipScopeSha256": render["clipScopeSha256"],
+        "clipRevisionSha256": render["clipRevisionSha256"],
+        "captionsSha256": caption_receipt["captionsSha256"],
+        "reviewedAtUnix": time,
+        "checks": {
+            "rightsStatus": "confirmed-not-revoked",
+            "audioRights": "confirmed",
+            "captionAccuracy": "confirmed",
+            "visiblePrivacy": "confirmed",
+            "attribution": {"status":"required", "text":"credit-fixture exact phrase"},
+            "sponsorDisclosure": {"status":"not-required"},
+            "syntheticDisclosure": {"status":"required", "text":"Synthetic color and audio fixture."}
+        }
+    });
+
+    let mut incomplete = review.clone();
+    incomplete["checks"]["audioRights"] = json!("needs-review");
+    incomplete["checks"]["sponsorDisclosure"] = json!({"status": "needs-review"});
+    let result = handoff_cli(f, "pending.json", &incomplete, None);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let body: Value = serde_json::from_slice(&fs::read(f.path("pending.json")).unwrap()).unwrap();
+    assert_eq!(body["status"], "needs-operator-review");
+    assert_eq!(
+        body["reviewNeeded"],
+        json!(["audio-rights", "sponsor-disclosure"])
+    );
+    assert!(body["draftApproval"].is_null());
+
+    denied(
+        handoff_cli(f, "handoff.json", &review, Some(&"d".repeat(64))),
+        "review bytes differ",
+    );
+    let mut p = review.clone();
+    p["checks"]["rightsStatus"] = json!("revoked");
+    denied(
+        handoff_cli(f, "handoff.json", &p, None),
+        "recorded as revoked",
+    );
+    p = review.clone();
+    p["reviewedAtUnix"] = json!(time + 600);
+    denied(handoff_cli(f, "handoff.json", &p, None), "future-dated");
+    p = review.clone();
+    p["checks"]["attribution"]["text"] = json!("bad\u{202e}credit");
+    denied(
+        handoff_cli(f, "handoff.json", &p, None),
+        "requires approved plain-text wording",
+    );
+    p = review.clone();
+    p["checks"]["sponsorDisclosure"] =
+        json!({"status":"not-required", "text":"improper extra text"});
+    denied(
+        handoff_cli(f, "handoff.json", &p, None),
+        "invalid handoff review JSON",
+    );
+    p = review.clone();
+    p["captionsSha256"] = json!("f".repeat(64));
+    denied(
+        handoff_cli(f, "handoff.json", &p, None),
+        "operator review does not match",
+    );
+    let original_vtt = fs::read(f.path("captions.vtt")).unwrap();
+    let mut changed = original_vtt.clone();
+    changed.extend_from_slice(b"changed");
+    fs::write(f.path("captions.vtt"), changed).unwrap();
+    denied(
+        handoff_cli(f, "handoff.json", &review, None),
+        "WebVTT bytes differ",
+    );
+    fs::write(f.path("captions.vtt"), &original_vtt).unwrap();
+    assert!(!f.path("handoff.json").exists());
+
+    let result = handoff_cli(f, "handoff.json", &review, None);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(result.stderr.is_empty());
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(!stdout.contains("credit-fixture"));
+    assert!(!stdout.contains("private-fixture"));
+    let report: Value = serde_json::from_str(&stdout).unwrap();
+    let file = fs::read(f.path("handoff.json")).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "schemaVersion":1, "status":"locally-reviewed", "reviewNeeded":[],
+            "handoffSha256":format!("{:x}", Sha256::digest(&file)),
+            "providerContacted":false, "published":false, "payoutVerified":false
+        })
+    );
+    let local: Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(local["status"], "locally-reviewed");
+    assert_eq!(local["checks"], review["checks"]);
+    assert_eq!(
+        local["draftApproval"],
+        json!({
+            "campaignId":"private-fixture-campaign", "revisionSha256":render["clipRevisionSha256"],
+            "destination":{"platform":"youtube","accountId":"private-fixture-account"},
+            "approvedAtUnix":time
+        })
+    );
+
+    // Feed the exact emitted draftApproval into the earlier CLI; without real publication
+    // it must still request publication evidence rather than say it can be submitted.
+    let rights: Value = serde_json::from_slice(&fs::read(f.path("rights.json")).unwrap()).unwrap();
+    let mut campaign = rights["rights"].clone();
+    for field in [
+        "localRenderAllowed",
+        "reviewedAtUnix",
+        "approvedStartMs",
+        "approvedEndMs",
+    ] {
+        campaign.as_object_mut().unwrap().remove(field);
+    }
+    let campaign_review = json!({
+        "schemaVersion":1, "campaignId":rights["campaignId"], "sourceAssetSha256":rights["sourceAssetSha256"],
+        "clipRevisionSha256":render["clipRevisionSha256"], "destination":rights["destination"],
+        "submissionWindowSeconds":1800, "asOfUnix":time,
+        "rights":campaign, "draftApproval":local["draftApproval"],
+        "publication":null, "recordedSubmissions":[]
+    });
+    fs::write(
+        f.path("campaign-review.json"),
+        serde_json::to_vec(&campaign_review).unwrap(),
+    )
+    .unwrap();
+    let publication = Command::new(env!("CARGO_BIN_EXE_profit-nova"))
+        .current_dir(&f.0)
+        .args(["review-campaign", "campaign-review.json"])
+        .output()
+        .unwrap();
+    assert!(publication.status.success());
+    let status: Value = serde_json::from_slice(&publication.stdout).unwrap();
+    assert_eq!(status["decision"], "needs-publication-evidence");
+    assert_eq!(status["submissionPerformed"], false);
+
+    denied(
+        handoff_cli(f, "handoff.json", &review, None),
+        "destination must be a new",
+    );
+    assert_eq!(fs::read(f.path("handoff.json")).unwrap(), file);
+    assert_eq!(fs::read(f.path("captions.vtt")).unwrap(), original_vtt);
+    assert_eq!(fs::read(f.path("captions.json")).unwrap(), receipt_bytes);
+    f.assert_no_stage();
 }
 
 fn ffmpeg_output(exe: &Path, f: &Fixture, args: &[&str]) -> Vec<u8> {
