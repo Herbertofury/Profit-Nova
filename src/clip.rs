@@ -45,7 +45,7 @@ const LOCAL_MP4: &[&str] = &[
 ];
 const CONTAIN: &str = "scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30";
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Rights {
     evidence_id: String,
@@ -61,7 +61,7 @@ struct Rights {
     approved_end_ms: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Packet {
     schema_version: u8,
@@ -69,7 +69,7 @@ pub(super) struct Packet {
     pub(super) source_asset_sha256: String,
     destination: campaign::Destination,
     pub(super) start_ms: u64,
-    end_ms: u64,
+    pub(super) end_ms: u64,
     rights: Rights,
 }
 
@@ -109,6 +109,29 @@ impl Packet {
             return fail("rights review is future-dated, not yet valid, or expired");
         }
         Ok(duration)
+    }
+
+    pub(super) fn edited(&self, start_ms: u64, end_ms: u64, now: u64) -> Result<Self> {
+        let packet = Self {
+            start_ms,
+            end_ms,
+            ..self.clone()
+        };
+        packet.approved_duration(now)?;
+        Ok(packet)
+    }
+
+    pub(super) fn render_job_id(&self) -> Result<String> {
+        let job = serde_json::to_vec(&(
+            "profit-nova-render-job-v1",
+            &self.campaign_id,
+            &self.source_asset_sha256,
+            &self.destination,
+            self.start_ms,
+            self.end_ms,
+            CONTAIN,
+        ))?;
+        Ok(format!("{:x}", Sha256::digest(job)))
     }
 
     pub(super) fn draft_approval(
@@ -303,6 +326,7 @@ impl Drop for Stage {
             "captions.vtt",
             "handoff.json",
             "candidates.json",
+            "batch.json",
         ] {
             let _ = fs::remove_file(self.0.join(name));
         }
@@ -484,6 +508,18 @@ fn source_compatible(media: &Probe, end: u64) -> Result<()> {
 
 pub(super) const THUMB_PIXELS: usize = 64 * 36;
 pub(super) const THUMB_INTERVAL_MS: u64 = 250;
+
+pub(super) fn verify_source_bytes(packet: &Packet, source: &Path) -> Result<()> {
+    if !mp4_path(source) {
+        return fail("batch planning requires the exact reviewed local MP4 source");
+    }
+    let source = checked_file(&local_path(source)?, MAX_SOURCE)?;
+    let (_, hash) = digest_copy(source, io::sink(), MAX_SOURCE)?;
+    if hash != packet.source_asset_sha256 {
+        return fail("source digest differs from the reviewed asset");
+    }
+    Ok(())
+}
 
 fn stage_reviewed_source(
     packet: &Packet,
@@ -710,6 +746,7 @@ pub(super) enum Export {
     Captions,
     Handoff,
     Candidates,
+    Batch,
 }
 pub(super) fn write_export(
     packet: &Packet,
@@ -721,6 +758,7 @@ pub(super) fn write_export(
         Export::Captions => ("vtt", "WebVTT", "captions.vtt"),
         Export::Handoff => ("json", "handoff JSON", "handoff.json"),
         Export::Candidates => ("json", "candidate JSON", "candidates.json"),
+        Export::Batch => ("json", "batch JSON", "batch.json"),
     };
     let (parent, output) = fresh_path(output, extension, label)?;
     let stage = Stage::create(&parent)?;
