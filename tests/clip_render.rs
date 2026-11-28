@@ -1055,25 +1055,199 @@ fn exercise_batch(f: &Fixture, p: &Value, candidates: &[Value], ffmpeg: &Path, f
         "same independently ordered choices must produce stable job IDs"
     );
 
-    f.packet(&jobs[1]["renderPacket"]);
-    let leaf = jobs[1]["outputLeaf"].as_str().unwrap();
-    let rerender = cli(f, "private-fixture-source.mp4", leaf, ffmpeg, ffprobe);
-    assert!(
-        rerender.status.success(),
-        "{}",
-        String::from_utf8_lossy(&rerender.stderr)
+    exercise_planned_execution(f, p, jobs, ffmpeg, ffprobe);
+}
+
+fn run_planned_clip(f: &Fixture, job: &str, plan: &str, ffmpeg: &Path, ffprobe: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_profit-nova"))
+        .current_dir(&f.0)
+        .args([
+            "run-planned-clip",
+            "rights.json",
+            "private-fixture-source.mp4",
+            "batch.json",
+            ".",
+            "--job-id",
+            job,
+            "--plan-sha256",
+            plan,
+            "--ffmpeg",
+        ])
+        .arg(ffmpeg)
+        .arg("--ffprobe")
+        .arg(ffprobe)
+        .output()
+        .unwrap()
+}
+
+fn exercise_planned_execution(
+    f: &Fixture,
+    authority: &Value,
+    jobs: &[Value],
+    ffmpeg: &Path,
+    ffprobe: &Path,
+) {
+    let plan_bytes = fs::read(f.path("batch.json")).unwrap();
+    let plan = format!("{:x}", Sha256::digest(&plan_bytes));
+    let first_id = jobs[0]["jobId"].as_str().unwrap();
+    let first_leaf = jobs[0]["outputLeaf"].as_str().unwrap();
+    let second_id = jobs[1]["jobId"].as_str().unwrap();
+    let second_leaf = jobs[1]["outputLeaf"].as_str().unwrap();
+    let first_folder = format!("job-{first_id}");
+    let second_folder = format!("job-{second_id}");
+    let no_tool = f.path("must-not-start");
+    denied(
+        run_planned_clip(f, second_id, &"a".repeat(64), &no_tool, &no_tool),
+        "plan bytes differ",
     );
-    let rendered: Value = serde_json::from_slice(&rerender.stdout).unwrap();
-    assert_eq!(rendered["durationMs"], 1500);
+    denied(
+        run_planned_clip(f, &"d".repeat(64), &plan, &no_tool, &no_tool),
+        "job ID is not in this exact batch",
+    );
+    let mut changed_rights = authority.clone();
+    changed_rights["rights"]["evidenceId"] = json!("private-fixture-new-evidence");
+    f.packet(&changed_rights);
+    denied(
+        run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
+        "does not match the current rights",
+    );
+    f.packet(authority);
+    assert!(!f.path(&second_folder).exists());
+
+    let mut altered: Value = serde_json::from_slice(&plan_bytes).unwrap();
+    altered["jobs"][1]["outputLeaf"] = json!("../should-not-be-created.mp4");
+    let forged = serde_json::to_vec(&altered).unwrap();
+    let forged_sha = format!("{:x}", Sha256::digest(&forged));
+    fs::write(f.path("batch.json"), forged).unwrap();
+    denied(
+        run_planned_clip(f, second_id, &forged_sha, &no_tool, &no_tool),
+        "does not match the current rights and reviewed render identity",
+    );
+    fs::write(f.path("batch.json"), &plan_bytes).unwrap();
+    assert!(!f.path(&second_folder).exists());
+
+    fs::create_dir(f.path(&first_folder)).unwrap();
+    let incomplete = f.path(&first_folder).join(first_leaf);
+    fs::write(&incomplete, b"partial file").unwrap();
+    denied(
+        run_planned_clip(f, first_id, &plan, &no_tool, &no_tool),
+        "in progress or incomplete",
+    );
+    assert_eq!(fs::read(&incomplete).unwrap(), b"partial file");
+    assert!(!f.path(&first_folder).join("render-receipt.json").exists());
+
+    // The first failed render must release its own empty reservation only.
+    denied(
+        run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
+        "path must exist locally",
+    );
+    assert!(!f.path(&second_folder).exists());
+
+    let attempts = std::thread::scope(|scope| {
+        let a = scope.spawn(|| run_planned_clip(f, second_id, &plan, ffmpeg, ffprobe));
+        let b = scope.spawn(|| run_planned_clip(f, second_id, &plan, ffmpeg, ffprobe));
+        [a.join().unwrap(), b.join().unwrap()]
+    });
+    let mut produced = 0;
+    for out in attempts {
+        if out.status.success() {
+            assert!(out.stderr.is_empty());
+            let txt = String::from_utf8(out.stdout).unwrap();
+            assert!(!txt.contains("private-fixture"));
+            let data: Value = serde_json::from_str(&txt).unwrap();
+            assert_eq!(data["verifiedComplete"], true);
+            assert_eq!(data["draftApproved"], false);
+            assert_eq!(data["providerContacted"], false);
+            assert_eq!(data["published"], false);
+            assert_eq!(data["outputLeaf"], second_leaf);
+            assert_eq!(data["outputFolder"], second_folder);
+            if data["status"] == "rendered-and-verified-local" {
+                produced += 1;
+            } else {
+                assert_eq!(data["status"], "already-verified-local");
+            }
+        } else {
+            denied(out, "in progress or incomplete");
+        }
+    }
+    assert_eq!(produced, 1);
+    let actual_leaf = format!("{second_folder}/{second_leaf}");
+    let actual = f.path(&actual_leaf);
+    let actual_receipt = f.path(&second_folder).join("render-receipt.json");
+    let original_media = fs::read(&actual).unwrap();
+    let receipt_bytes = fs::read(&actual_receipt).unwrap();
+    let render_receipt: Value = serde_json::from_slice(&receipt_bytes).unwrap();
+    assert_eq!(render_receipt["durationMs"], 1500);
+    assert_eq!(
+        render_receipt["clipRevisionSha256"],
+        format!("{:x}", Sha256::digest(&original_media))
+    );
     let audio = ffmpeg_output(
         ffmpeg,
         f,
         &[
-            "-v", "error", "-i", leaf, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+            "-v",
+            "error",
+            "-i",
+            &actual_leaf,
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "s16le",
+            "pipe:1",
         ],
     );
     assert!(audio.len() > 8000 && audio.iter().all(|&b| b == 0));
-    f.packet(p);
+
+    let existing = run_planned_clip(f, second_id, &plan, &no_tool, &no_tool);
+    assert!(
+        existing.status.success(),
+        "{}",
+        String::from_utf8_lossy(&existing.stderr)
+    );
+    let existing: Value = serde_json::from_slice(&existing.stdout).unwrap();
+    assert_eq!(existing["status"], "already-verified-local");
+    assert_eq!(
+        existing["clipRevisionSha256"],
+        render_receipt["clipRevisionSha256"]
+    );
+    assert_eq!(fs::read(&actual).unwrap(), original_media);
+    assert_eq!(fs::read(&actual_receipt).unwrap(), receipt_bytes);
+
+    let mut wrong_media = original_media.clone();
+    wrong_media[0] ^= 1;
+    fs::write(&actual, &wrong_media).unwrap();
+    denied(
+        run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
+        "conflict with the exact local render receipt",
+    );
+    assert_eq!(fs::read(&actual).unwrap(), wrong_media);
+    fs::write(&actual, &original_media).unwrap();
+    let mut wrong_receipt = render_receipt;
+    wrong_receipt["clipScopeSha256"] = json!("a".repeat(64));
+    let changed_receipt_bytes = serde_json::to_vec(&wrong_receipt).unwrap();
+    fs::write(&actual_receipt, &changed_receipt_bytes).unwrap();
+    denied(
+        run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
+        "conflict with the exact local render receipt",
+    );
+    assert_eq!(fs::read(&actual_receipt).unwrap(), changed_receipt_bytes);
+    fs::write(&actual_receipt, receipt_bytes).unwrap();
+
+    let src = f.path("private-fixture-source.mp4");
+    let source = fs::read(&src).unwrap();
+    let mut wrong_src = source.clone();
+    wrong_src[0] ^= 1;
+    fs::write(&src, &wrong_src).unwrap();
+    denied(
+        run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
+        "source digest differs",
+    );
+    fs::write(&src, source).unwrap();
+    assert!(fs::read_dir(f.path(&second_folder)).unwrap().count() == 2);
     f.assert_no_stage();
 }
 
