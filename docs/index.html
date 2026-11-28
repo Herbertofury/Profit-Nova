@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0a0f">
+<meta name="description" content="Profit Nova, a small public workshop for turning a focused idea into a tutorial, a printable, and a clear first-product brief.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
+<link rel="icon" href="./assets/nova.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./assets/site.css">
+<script type="module" src="./assets/studio.js"></script>
+<title>Profit Nova · A workshop for small, useful products</title>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="shell mast">
+    <a class="brand" href="#main"><img alt="" src="./assets/nova.svg" width="36" height="36"><span>Profit<span class="logo-space"> Nova</span></span></a>
+    <nav aria-label="Rooms"><a href="#tutorial">Tutorial Lab</a><a href="#printable">Print Shop</a><a href="#studio">Creator Studio</a></nav>
+  </div>
+</header>
+<main id="main" class="shell" tabindex="-1">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="hero-copy">
+      <p class="eyebrow"><span aria-hidden="true">✦</span> Command Center · The product workshop</p>
+      <h1 id="hero-title">Make something<br> <em>worth keeping.</em></h1>
+      <p class="lead">Start with one real frustration. Turn it into a small, useful resource someone can finish and use today.</p>
+      <div class="actions"><a class="button primary" href="#tutorial">Start the first tutorial</a><a class="button ghost" href="#studio">Open Creator Studio</a></div>
+    </div>
+    <figure class="orbit"><img src="./assets/orbit.svg" alt="" width="528" height="360"><figcaption><span>Nova Workshop</span><span>Idea to artifact</span></figcaption></figure>
+  </section>
+  <div class="room-deck" aria-label="Workshop rooms">
+    <a href="#tutorial" class="room"><span class="room-icon" aria-hidden="true">✳</span><span><strong>Tutorial Lab</strong><small>Make one useful thing</small></span></a>
+    <a href="#printable" class="room"><span class="room-icon peach" aria-hidden="true">▤</span><span><strong>Print Shop</strong><small>Take a worksheet offline</small></span></a>
+    <a href="#studio" class="room"><span class="room-icon mint" aria-hidden="true">◈</span><span><strong>Creator Studio</strong><small>Draft and export your brief</small></span></a>
+  </div>
+  <section class="workbench" aria-label="Tutorial and printable">
+    <article class="lesson card" id="tutorial">
+      <p class="eyebrow"><span aria-hidden="true">✳</span> Tutorial Lab</p>
+      <h2>Build your first one-page toolkit</h2>
+      <p>A simple workflow for converting a repeated question into a resource worth sharing. No storefront or audience required to start.</p>
+      <ol class="steps">
+        <li><div><h3>Find a repeatable problem.</h3><p>Write one sentence from the user’s point of view: “I get stuck when I need to ___.” Choose a problem you have seen, not a market you’re guessing at.</p></div></li>
+        <li><div><h3>Give it one visible finish line.</h3><p>Decide what the person leaves with: three usable notes, a finished checklist, or a clear next action. If you can’t observe the result, narrow the promise.</p></div></li>
+        <li><div><h3>Make one page and test it cold.</h3><p>Use a worked example, three steps, and one quality check. Give it to a person outside your project with no walkthrough. Keep what worked; rewrite the first part where they hesitated.</p></div></li>
+      </ol>
+      <p class="example"><strong>Worked example:</strong> Make a one-page backup spot-check: use a harmless test file, restore it to a different empty folder without overwriting the original, then compare the two copies. The Studio sample turns that into a short shot list.</p>
+    </article>
+    <aside class="print card" id="printable" aria-labelledby="print-title">
+      <p class="eyebrow warm"><span aria-hidden="true">▤</span> Print Shop</p>
+      <div class="paper-art" aria-hidden="true"><span>FIELD NOTES</span><strong>ONE-PAGE<br>TOOLKIT</strong><span class="paper-lines"></span><span class="paper-foot">PROFIT NOVA WORKSHOP ✦</span></div>
+      <h2 id="print-title">Toolkit field sheet</h2>
+      <p>An original one-page worksheet for the tutorial. Print it or save to PDF using your browser.</p>
+      <a class="button ghost" href="./field-sheet.html">Open the printable</a>
+    </aside>
+  </section>
+  <div class="labs" aria-label="Workshop support rooms">
+    <section class="card" id="market"><p class="eyebrow">Market Lab</p><h2>Check demand</h2><p>Collect three examples of people asking the same question. Note what existing solutions miss; quotes and names aren’t needed.</p><a href="./field-sheet.html#evidence">Open the evidence prompts</a></section>
+    <section class="card" id="qa"><p class="eyebrow">QA Lab</p><h2>Test with fresh eyes</h2><p>Give someone the draft without a walkthrough. Note where they pause and whether they reach the promised result.</p><a href="./field-sheet.html#test">Open the cold-test prompts</a></section>
+    <section class="card" id="operations"><p class="eyebrow">Operations &amp; Audit</p><h2>Keep the work traceable</h2><p>Use the project wiki for decisions and open an issue to report a broken link, a problem, or an idea.</p><a href="https://github.com/Herbertofury/Profit-Nova/wiki">Open the project wiki</a></section>
+  </div>
+  <section class="studio card" id="studio" aria-labelledby="studio-title">
+    <div class="studio-heading">
+      <div><p class="eyebrow mint-text"><span aria-hidden="true">◈</span> Creator Studio / Forge</p><h2 id="studio-title">Shape your first draft.</h2><p>Plan one short tutorial with a shot list and a handoff checklist. Drafts stay in this tab.</p></div>
+      <button type="button" class="button ghost" id="use-sample">Load a sample</button>
+    </div>
+    <noscript><p class="notice">The draft editor needs JavaScript. The tutorial and printable still work.</p></noscript>
+    <form id="brief-form">
+      <div class="studio-grid">
+        <div class="fields">
+          <label for="name">Working name <span>Required</span></label>
+          <input type="text" id="name" name="title" required maxlength="90" placeholder="Prove one file comes back from backup">
+          <label for="audience">Who it helps <span>Required</span></label>
+          <input type="text" id="audience" name="audience" required maxlength="150" placeholder="Home users checking their backups">
+          <label for="outcome">What they leave with <span>Required</span></label>
+          <textarea id="outcome" name="outcome" rows="3" required maxlength="220" placeholder="Restore one test file without replacing the original"></textarea>
+          <label for="rights">Rights and privacy note</label>
+          <input id="rights" name="rightsNote" type="text" maxlength="240" value="Use original or licensed material. Keep client names, account details and private files out of the recording.">
+          <label class="check"><input type="checkbox" id="synthetic" name="syntheticMediaReview"> Flag synthetic media for review</label>
+          <button type="submit" class="button primary">Generate brief</button>
+        </div>
+        <div class="preview">
+          <label for="brief"><span>Editable Markdown preview</span></label>
+          <p class="preview-note" id="export-help">Markdown includes your edits here. JSON exports your last generated plan for the Profit Nova CLI.</p>
+          <textarea id="brief" name="brief" aria-describedby="export-help" rows="13" maxlength="12000" spellcheck="true" placeholder="Your brief will appear here after you generate it. You can also type directly into this box."></textarea>
+          <div class="actions export"><button type="button" class="button ghost" id="download-md" disabled>Download Markdown</button><button type="button" class="button ghost" id="download-json" disabled>Download JSON</button></div>
+          <p class="status" role="status" id="studio-status"></p>
+        </div>
+      </div>
+    </form>
+  </section>
+</main>
+<footer class="shell foot"><a class="brand" href="#main"><img alt="" src="./assets/nova.svg" width="25" height="25"><span>Profit Nova</span></a><p>Public lessons. Local drafts. No account needed.</p><nav aria-label="Project resources"><a href="https://github.com/Herbertofury/Profit-Nova">Source</a><a href="https://github.com/Herbertofury/Profit-Nova/wiki">Wiki</a><a href="https://github.com/Herbertofury/Profit-Nova/issues">Issues</a></nav></footer>
+</body>
+</html>
