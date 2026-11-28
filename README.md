@@ -4,6 +4,19 @@ A local-first operations workspace for turning research into real, reviewable wo
 
 **Start here:** [Project wiki](https://github.com/Herbertofury/Profit-Nova/wiki) · [Build status and roadmap](https://github.com/Herbertofury/Profit-Nova/issues) · [Integration evidence](research/INTEGRATION-MATRIX.md)
 
+## Creator Studio CLI
+
+The local CLI produces an editable shot list, draft WebVTT captions, a printable HTML handout and its Typst source, plus a SHA-256 verification manifest. It does not record, render video, publish or connect to accounts.
+
+```sh
+cargo run --locked -- plan examples/backup-restore-spot-check.json
+cargo run --locked -- bundle examples/backup-restore-spot-check.json out
+cargo run --locked -- verify out
+```
+
+Use a new output directory. To generate a PDF directly, add `--typst /absolute/path/to/typst` to the bundle command using a trusted local Typst executable. Keep the JSON brief and output in your own workspace.
+[Full CLI reference and output format](wiki/Creator-Studio-CLI.md).
+
 ## What we are building
 
 | Room | Purpose | First usable result |
