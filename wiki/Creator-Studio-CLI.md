@@ -32,7 +32,7 @@ profit-nova bundle examples/backup-restore-spot-check.json my-pdf-bundle --typst
 profit-nova verify my-pdf-bundle
 ```
 
-The app invokes the named, explicitly selected Typst program with fixed arguments, not through a shell. The brief cannot select any tool or supply commands. Typst scope is only the owned bundle, with a fixed creation timestamp and bundled fonts; review glyphs if you author in a script the selected fonts do not cover. Typst is optional and not redistributed here. The PDF is not a claim of PDF/UA conformance or a ready-to-publish listing. Video recording, FFmpeg media verification and rendering, marketplace/Studio integrations, and money movement are out of scope.
+The app invokes the named, explicitly selected Typst program with fixed arguments, not through a shell. The brief cannot select any tool or supply commands. Typst scope is only the owned bundle, with a fixed creation timestamp and bundled fonts; review glyphs if you author in a script the selected fonts do not cover. Typst is optional and not redistributed here. The PDF is not a claim of PDF/UA conformance or a ready-to-publish listing. Video recording, marketplace/Studio integrations, and money movement are out of scope. For offline rendering from an existing source file, use the separate command below.
 
 ## Input and tests
 
@@ -62,3 +62,82 @@ link, or establish payout. It does not maintain a shared receipt ledger yet;
 omitted evidence cannot be discovered. Keep publishing, submission, final
 approval and settled cash distinct. For a real Content Rewards campaign, see
 [the current creator terms](https://contentrewards.com/terms).
+
+## Render a rights-reviewed local vertical clip
+
+```sh
+cargo run --locked -- render-clip RIGHTS.json SOURCE.mp4 NEW.mp4 \
+  --ffmpeg /path/to/ffmpeg --ffprobe /path/to/ffprobe
+```
+
+Use a local copy of a source you reviewed and have permission to edit. Select
+explicit FFmpeg/FFprobe executable files from a trusted, current [FFmpeg
+distribution](https://ffmpeg.org/download.html) with the `libx264` encoder; use
+`ffmpeg.exe` / `ffprobe.exe` on Windows. The CLI never looks for either on PATH,
+installs software, fetches a face model, or accepts URLs or external command flags.
+Use a workspace and executable paths you own, not a shared or concurrently
+modified directory. This adapter is not an operating-system sandbox. Do not
+run it on untrusted media with outdated tools.
+
+**Private packet** (illustrative placeholders; keep your actual packet out of
+public repositories and edit both copies of identifiers to match exactly):
+
+```json
+{
+  "schemaVersion": 1,
+  "campaignId": "the-reviewed-campaign",
+  "sourceAssetSha256": "<64 lowercase hex characters>",
+  "destination": {"platform": "youtube", "accountId": "your-reviewed-account"},
+  "startMs": 2250,
+  "endMs": 3750,
+  "rights": {
+    "evidenceId": "id-of-the-original-rights-record",
+    "campaignId": "the-reviewed-campaign",
+    "sourceAssetSha256": "<same source file digest>",
+    "destination": {"platform": "youtube", "accountId": "your-reviewed-account"},
+    "localRenderAllowed": true,
+    "monetizationAllowed": true,
+    "validFromUnix": 0,
+    "reviewedAtUnix": 0,
+    "expiresAtUnix": 0,
+    "approvedStartMs": 2000,
+    "approvedEndMs": 4000
+  }
+}
+```
+
+Use whole UTC epoch seconds for the validity and review timestamps. Zeros
+above are placeholders and fail validation. Compute the exact source SHA-256
+with `Get-FileHash -Algorithm SHA256 -LiteralPath SOURCE.mp4` (PowerShell;
+lowercase its output) or `sha256sum SOURCE.mp4` (Linux). Obtain evidence for
+editing and monetization on the exact destination and full approved interval
+before filling in the attestation; this command can't verify the underlying
+permission. Supported destination labels match `review-campaign`:
+`youtube`, `twitch`, `instagram`, `tiktok`, `x`. Labels are scope checks,
+not connected providers.
+
+- **Input:** at most 1 GiB, 8 hours, 8,294,400 pixels and 120 fps; zero-based,
+  square-pixel MP4 with one H.264 video and one AAC audio stream. Request 1–60
+  seconds within the reviewed range and media duration.
+- **Output:** 1080×1920 at 30 fps, H.264 + AAC, padded to preserve the full
+  frame without stretching. The CLI strips source file and track metadata
+  and chapters. Review the actual video and audio for private material,
+  captions, accessibility, disclosure, and rights before publishing.
+- **Integrity:** the bytes hashed are the bytes passed to FFmpeg. FFprobe
+  checks the rendered media before an atomic, no-replace commit to the new
+  filename. Use a local hard-link-capable filesystem such as ext4 or NTFS;
+  FAT/exFAT and unsupported volumes fail without promoting an output. After
+  forced termination a temporary sibling may remain. No existing destination
+  is overwritten. The redacted JSON result provides `clipRevisionSha256`
+  for the separate `review-campaign` packet; it is not upload approval.
+- **Scope:** no face tracking, automatic clip choice, captions in this render,
+  provider activity, posting, payout, or promised earnings. This portable
+  adapter applies the full-frame contain approach reviewed in
+  [Chopify](https://github.com/mehbul/chopify); it does not import its Python
+  runtime or face-model downloader.
+
+To verify the real renderer, set `PROFIT_NOVA_FFMPEG` and
+`PROFIT_NOVA_FFPROBE` to absolute paths and run
+`cargo test --locked --test clip_render -- --nocapture`. The test generates
+only synthetic, rights-cleared input and checks the selected frames, audio,
+duration, source metadata removal, no-clobber behavior, and temp cleanup.
