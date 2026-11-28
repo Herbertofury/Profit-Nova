@@ -299,3 +299,49 @@ MP4 profile as the renderer. A silent AAC track is supported.
   only in-memory thumbnails are analyzed. Use a local hard-link-capable
   workspace. Repeat analysis on another explicitly reviewed interval when
   checking long material; this command does not scan a full VOD automatically.
+
+## Plan a private batch from reviewed candidates
+
+Review the ranked video windows yourself and choose up to five. Copy the
+`reportSha256` from the ranking command's JSON receipt into
+`candidateReportSha256` below. Candidate numbers are **one-based and in the
+order stored in that exact ranking file**, not chronological order.
+
+```json
+{
+  "schemaVersion": 1,
+  "candidateReportSha256": "<exact ranked report SHA-256>",
+  "choices": [
+    {"candidateNumber": 1, "startMs": 2125, "endMs": 3625},
+    {"candidateNumber": 2, "startMs": 6125, "endMs": 7625}
+  ]
+}
+```
+
+Set both in/out times for every choice, even unchanged. Times are
+source-relative milliseconds. Each edit must retain some time within its
+selected candidate, stay inside the **actually sampled** scan interval and
+pass the existing per-clip permission and duration checks. Do not repeat
+a candidate or select overlapping edited windows. Adjacent windows are
+allowed. Review and hash the exact bytes of your UTF-8 `selection.json`
+before running:
+
+```sh
+cargo run --locked -- plan-clip-batch RIGHTS.json SOURCE.mp4 candidates.json selection.json NEW-BATCH.json \
+  --selection-sha256 REVIEWED_LOWERCASE_HASH
+```
+
+The planner verifies the actual MP4 SHA-256 and both JSON identities,
+validates each edit with an unchanged copy of its permissions, and writes a
+private plan sorted by in point. The same job keeps its ID and suggested
+`outputLeaf` even when the selection order changes. Repeating the exact
+plan at the same destination returns `identical-batch-already-planned`
+without writing again. Distinct content never overwrites an existing plan.
+
+To render an item, save its `renderPacket` object to a separate private
+UTF-8 JSON file and pass it with the same source MP4 and suggested
+`outputLeaf` to `render-clip`. That command checks rights again and never
+overwrites an existing render. The plan does not run a queue or track which
+renders you have completed. It contains private destination and rights
+details; keep it out of public repos. There is no draft approval, provider
+contact, automatic rendering or publishing in this command.
