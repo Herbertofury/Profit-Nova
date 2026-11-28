@@ -22,27 +22,27 @@ struct Selection {
     choices: Vec<Choice>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Job {
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Job {
     candidate_number: usize,
     candidate_start_ms: u64,
     candidate_end_ms: u64,
-    job_id: String,
-    output_leaf: String,
-    render_packet: clip::Packet,
+    pub(super) job_id: String,
+    pub(super) output_leaf: String,
+    pub(super) render_packet: clip::Packet,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Plan<'a> {
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Plan {
     schema_version: u8,
-    status: &'static str,
-    source_asset_sha256: &'a str,
-    candidate_report_sha256: &'a str,
-    selection_sha256: &'a str,
-    analysis_scope_sha256: &'a str,
-    jobs: &'a [Job],
+    status: String,
+    source_asset_sha256: String,
+    candidate_report_sha256: String,
+    selection_sha256: String,
+    analysis_scope_sha256: String,
+    jobs: Vec<Job>,
     draft_approved: bool,
     rendered: bool,
     provider_contacted: bool,
@@ -69,6 +69,70 @@ fn hash(bytes: &[u8]) -> String {
 fn local_json(path: &Path, label: &str) -> Result<Vec<u8>> {
     read_limited(&clip::local_path(path)?, MAX_PRIVATE_JSON)
         .map_err(|_| format!("{label} must be a bounded local regular JSON file").into())
+}
+
+pub(super) fn load_selected_job(
+    authority: &clip::Packet,
+    path: &Path,
+    expected: &str,
+    job_id: &str,
+    now: u64,
+) -> Result<Job> {
+    if !campaign::digest(expected) || !campaign::digest(job_id) {
+        return fail("plan SHA-256 and job ID must be 64 lowercase hexadecimal characters");
+    }
+    let data = local_json(path, "batch plan")?;
+    if hash(&data) != expected {
+        return fail("batch plan bytes differ from the supplied SHA-256");
+    }
+    let plan: Plan =
+        serde_json::from_slice(&data).map_err(|_| "invalid batch plan JSON or schema")?;
+    if plan.schema_version != 1
+        || plan.status != "local-batch-planned"
+        || plan.source_asset_sha256 != authority.source_asset_sha256
+        || !campaign::digest(&plan.candidate_report_sha256)
+        || !campaign::digest(&plan.selection_sha256)
+        || !campaign::digest(&plan.analysis_scope_sha256)
+        || !(1..=candidates::MAX_CANDIDATES).contains(&plan.jobs.len())
+        || plan.draft_approved
+        || plan.rendered
+        || plan.provider_contacted
+        || plan.published
+    {
+        return fail("batch plan does not match the current reviewed source and local workflow");
+    }
+    let mut last_end = authority.start_ms;
+    let mut seen = [false; candidates::MAX_CANDIDATES];
+    for job in &plan.jobs {
+        let packet = &job.render_packet;
+        let selected = job
+            .candidate_number
+            .checked_sub(1)
+            .and_then(|index| seen.get_mut(index))
+            .ok_or("batch plan has an invalid candidate number")?;
+        if *selected
+            || packet.start_ms < last_end
+            || packet.end_ms > authority.end_ms
+            || job.candidate_start_ms < authority.start_ms
+            || job.candidate_end_ms > authority.end_ms
+            || job.candidate_end_ms <= job.candidate_start_ms
+            || packet.start_ms >= job.candidate_end_ms
+            || packet.end_ms <= job.candidate_start_ms
+            || authority.edited(packet.start_ms, packet.end_ms, now)? != *packet
+            || job.job_id != packet.render_job_id()?
+            || job.output_leaf != format!("clip-{}.mp4", job.job_id)
+        {
+            return fail(
+                "batch job does not match the current rights and reviewed render identity",
+            );
+        }
+        *selected = true;
+        last_end = packet.end_ms;
+    }
+    plan.jobs
+        .into_iter()
+        .find(|job| job.job_id == job_id)
+        .ok_or_else(|| "selected job ID is not in this exact batch".into())
 }
 
 pub fn run(
@@ -154,14 +218,15 @@ pub fn run(
         );
     }
     clip::verify_source_bytes(&packet, source)?;
+    let job_count = jobs.len();
     let data = format_json(&Plan {
         schema_version: 1,
-        status: "local-batch-planned",
-        source_asset_sha256: &packet.source_asset_sha256,
-        candidate_report_sha256: &selection.candidate_report_sha256,
-        selection_sha256: approved_sha,
-        analysis_scope_sha256: &report.analysis_scope_sha256,
-        jobs: &jobs,
+        status: "local-batch-planned".into(),
+        source_asset_sha256: packet.source_asset_sha256.clone(),
+        candidate_report_sha256: selection.candidate_report_sha256,
+        selection_sha256: approved_sha.into(),
+        analysis_scope_sha256: report.analysis_scope_sha256,
+        jobs,
         draft_approved: false,
         rendered: false,
         provider_contacted: false,
@@ -183,7 +248,7 @@ pub fn run(
     Ok(Receipt {
         schema_version: 1,
         status: state,
-        job_count: jobs.len(),
+        job_count,
         plan_sha256: hash(&data),
         draft_approved: false,
         rendered: false,

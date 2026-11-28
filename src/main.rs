@@ -15,6 +15,7 @@ mod campaign;
 mod candidates;
 mod captions;
 mod clip;
+mod execute;
 mod handoff;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -383,7 +384,7 @@ fn verify(output: &Path) -> Result<()> {
 fn run() -> Result<()> {
     use std::{ffi::OsStr, io::Write};
     let a: Vec<_> = env::args_os().skip(1).collect();
-    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json | render-clip RIGHTS.json SOURCE.mp4 NEW.mp4 --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | export-captions RIGHTS.json RENDER.json CLIP.mp4 TRANSCRIPT.json NEW.vtt --approved-transcript-sha256 HASH | prepare-clip-handoff RIGHTS.json RENDER.json CLIP.mp4 CAPTIONS.json CAPTIONS.vtt REVIEW.json NEW.json --review-sha256 HASH | rank-clip-candidates RIGHTS.json SOURCE.mp4 NEW.json --window-ms MS --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | plan-clip-batch RIGHTS.json SOURCE.mp4 CANDIDATES.json SELECTION.json NEW.json --selection-sha256 HASH";
+    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json | render-clip RIGHTS.json SOURCE.mp4 NEW.mp4 --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | export-captions RIGHTS.json RENDER.json CLIP.mp4 TRANSCRIPT.json NEW.vtt --approved-transcript-sha256 HASH | prepare-clip-handoff RIGHTS.json RENDER.json CLIP.mp4 CAPTIONS.json CAPTIONS.vtt REVIEW.json NEW.json --review-sha256 HASH | rank-clip-candidates RIGHTS.json SOURCE.mp4 NEW.json --window-ms MS --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | plan-clip-batch RIGHTS.json SOURCE.mp4 CANDIDATES.json SELECTION.json NEW.json --selection-sha256 HASH | run-planned-clip RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE --job-id ID --plan-sha256 HASH --ffmpeg EXECUTABLE --ffprobe EXECUTABLE";
     match a.as_slice() {
         [verb] if verb == "--help" || verb == "-h" => println!("{usage}"),
         [verb, b] if verb == "plan" => {
@@ -532,6 +533,44 @@ fn run() -> Result<()> {
                 digest
                     .to_str()
                     .ok_or("selection SHA-256 must be lowercase hexadecimal")?,
+            )?;
+            std::io::stdout().write_all(&format_json(&receipt)?)?;
+        }
+        [
+            verb,
+            rights,
+            source,
+            plan,
+            workspace,
+            job_flag,
+            job_id,
+            plan_flag,
+            plan_hash,
+            ffmpeg_flag,
+            ffmpeg,
+            ffprobe_flag,
+            ffprobe,
+        ] if verb == "run-planned-clip"
+            && job_flag == "--job-id"
+            && plan_flag == "--plan-sha256"
+            && ffmpeg_flag == "--ffmpeg"
+            && ffprobe_flag == "--ffprobe" =>
+        {
+            let receipt = execute::run(
+                [
+                    Path::new(rights),
+                    Path::new(source),
+                    Path::new(plan),
+                    Path::new(workspace),
+                    Path::new(ffmpeg),
+                    Path::new(ffprobe),
+                ],
+                job_id
+                    .to_str()
+                    .ok_or("job ID must be lowercase hexadecimal")?,
+                plan_hash
+                    .to_str()
+                    .ok_or("plan SHA-256 must be lowercase hexadecimal")?,
             )?;
             std::io::stdout().write_all(&format_json(&receipt)?)?;
         }

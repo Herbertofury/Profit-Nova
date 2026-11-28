@@ -341,7 +341,31 @@ without writing again. Distinct content never overwrites an existing plan.
 To render an item, save its `renderPacket` object to a separate private
 UTF-8 JSON file and pass it with the same source MP4 and suggested
 `outputLeaf` to `render-clip`. That command checks rights again and never
-overwrites an existing render. The plan does not run a queue or track which
-renders you have completed. It contains private destination and rights
+overwrites an existing render. The plan itself does not run a queue; the command below can explicitly
+render or verify any one planned job. It contains private destination and rights
 details; keep it out of public repos. There is no draft approval, provider
 contact, automatic rendering or publishing in this command.
+
+### Run or resume one planned job
+
+Use the original private `RIGHTS.json` and source MP4, the unchanged batch
+plan and its exact `planSha256` from the planner receipt, and a `jobId` in
+that plan. Create one owned local workspace on a hard-link-capable filesystem.
+Run the command only for a job you intend to render:
+
+```sh
+cargo run --locked -- run-planned-clip RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE \
+  --job-id JOB_ID --plan-sha256 PLAN_SHA256 --ffmpeg /path/to/ffmpeg --ffprobe /path/to/ffprobe
+```
+
+| State | What happens |
+| --- | --- |
+| New job | Reserves `job-JOB_ID`, renders the checked MP4 with the existing renderer, and saves `render-receipt.json` last. Reports verified completion only after reading both back and checking the exact clip bytes and scope. |
+| Already verified | Rechecks current rights, source digest, stored receipt, and exact MP4 bytes. Returns the existing clip without launching a media tool or rewriting anything. |
+| Incomplete or conflicting | Stops without replacing or adopting an artifact. Check whether a render is still active. Only if it has stopped, move the incomplete job folder aside yourself before rerunning; keep the old data for review. |
+
+Two invocations cannot both reserve the same new job. Use the returned
+`outputFolder`, `outputLeaf`, and `receiptLeaf` to continue with
+`export-captions` for that exact clip. A local render receipt is not draft
+approval, publication evidence, or payout verification. This command does
+not launch the other jobs in the plan or connect to a provider.
