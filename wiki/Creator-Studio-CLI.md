@@ -141,3 +141,64 @@ To verify the real renderer, set `PROFIT_NOVA_FFMPEG` and
 `cargo test --locked --test clip_render -- --nocapture`. The test generates
 only synthetic, rights-cleared input and checks the selected frames, audio,
 duration, source metadata removal, no-clobber behavior, and temp cleanup.
+
+## Export reviewed captions without changing the video
+
+Use this for a transcript you have already reviewed against your intended clip.
+It does not transcribe, translate, guess speaker names or sound effects, burn
+text into the MP4, or publish anything.
+
+1. Save stdout from the same version of `render-clip` into
+   `render-receipt.json` when rendering to a new MP4. Use Bash or PowerShell 7
+   and keep the JSON in UTF-8. Keep the original `RIGHTS.json`. Receipts from
+   older builds without `clipScopeSha256` and `captionDurationMs` need a fresh
+   render receipt.
+2. Create the private UTF-8 `transcript.json` below using the two hashes from
+   that receipt. Times are **source-video milliseconds**, not clip-relative.
+   Replace the example text and times with words and timing you verified.
+3. After reviewing the exact file, record its lowercase SHA-256 and pass it to
+   the export. Any edit, even whitespace in the JSON, needs a new exact review
+   and hash. On PowerShell 7 use
+   `(Get-FileHash -Algorithm SHA256 -LiteralPath transcript.json).Hash.ToLowerInvariant()`;
+   on Linux use `sha256sum transcript.json`.
+
+```json
+{
+  "schemaVersion": 1,
+  "clipRevisionSha256": "<from render-receipt.json>",
+  "clipScopeSha256": "<from render-receipt.json>",
+  "cues": [
+    { "startMs": 2450, "endMs": 3000, "text": "I checked that the backup opens." }
+  ]
+}
+```
+
+```sh
+cargo run --locked -- export-captions RIGHTS.json render-receipt.json draft.mp4 transcript.json NEW.vtt \
+  --approved-transcript-sha256 REVIEWED_LOWERCASE_HASH
+```
+
+The exporter verifies the actual MP4 bytes and a local scope fingerprint of
+the campaign, source, destination, render interval, clip bytes and verified
+audio/video time. It uses the shorter of the approved interval and verified
+media lengths. Only cues inside that interval appear, rebased to clip time
+zero. Touching intervals are fine; overlap and out-of-order timing are
+rejected. A cue crossing either boundary needs you to split/retime it or set
+`"boundaryTextReviewed": true` **on that cue** after confirming every word
+remains accurate in the clipped audio. It will then trim its time only.
+
+Each cue takes one approved text line without leading/trailing whitespace,
+control or invisible-format characters. The exporter escapes literal
+`&`, `<`, and `>` according to the [WebVTT format](https://www.w3.org/TR/webvtt1/).
+It wraps at an existing word space to no more than two 42-character lines
+without paraphrasing; split oversized cues in the transcript rather than
+accepting guessed breaks. Up to 2,048 cues and 256 KiB per transcript. Some
+scripts have no eligible ASCII space or rely on invisible shaping characters;
+this first exporter may require differently segmented cues for those scripts.
+
+The new sidecar is committed atomically, never overwritten, and requires a
+local hard-link-capable filesystem. Its `NOTE` carries only the matching
+clip and scope hashes, not source IDs or account names. The JSON receipt
+identifies the approved transcript and generated VTT by hash. Local
+fingerprints are not signed rights or publication evidence. Preview the
+captions in a player with the MP4 before you share them.
