@@ -28,16 +28,16 @@ struct Cue {
     boundary_text_reviewed: bool,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Receipt {
     schema_version: u8,
-    status: &'static str,
+    status: String,
     cue_count: usize,
     clip_revision_sha256: String,
     clip_scope_sha256: String,
     transcript_sha256: String,
-    captions_sha256: String,
+    pub(super) captions_sha256: String,
     provider_contacted: bool,
     published: bool,
 }
@@ -53,7 +53,7 @@ pub(super) fn timestamp(ms: u64) -> String {
     )
 }
 
-fn unsafe_text_char(c: char) -> bool {
+pub(super) fn unsafe_text_char(c: char) -> bool {
     // Unicode 17 default-ignorable ranges, plus non-ignorable invisible
     // format/control characters and Unicode line/paragraph separators.
     // https://www.unicode.org/Public/17.0.0/ucd/DerivedCoreProperties.txt
@@ -160,6 +160,41 @@ impl Transcript {
     }
 }
 
+pub(super) fn verify_export(
+    receipt: &Path,
+    sidecar: &Path,
+    clip_record: &clip::Receipt,
+) -> Result<Receipt> {
+    let data = read_limited(&clip::local_path(receipt)?, 16 * 1024)
+        .map_err(|_| "caption receipt must be a bounded local regular JSON file")?;
+    let record: Receipt =
+        serde_json::from_slice(&data).map_err(|_| "invalid caption export receipt")?;
+    if record.schema_version != 1
+        || record.status != "caption-sidecar-local-draft"
+        || record.provider_contacted
+        || record.published
+        || !(1..=MAX_CUES).contains(&record.cue_count)
+        || record.clip_revision_sha256 != clip_record.clip_revision_sha256
+        || record.clip_scope_sha256 != clip_record.clip_scope_sha256
+        || !campaign::digest(&record.captions_sha256)
+        || !campaign::digest(&record.transcript_sha256)
+    {
+        return fail("caption receipt does not match the exact rendered clip and scope");
+    }
+    let media = read_limited(&clip::local_path(sidecar)?, 1024 * 1024)
+        .map_err(|_| "WebVTT sidecar must be a bounded local regular file")?;
+    let prefix = format!(
+        "WEBVTT\n\nNOTE clip-revision-sha256 {}\nclip-scope-sha256 {}\n\n",
+        record.clip_revision_sha256, record.clip_scope_sha256
+    );
+    if !media.starts_with(prefix.as_bytes())
+        || format!("{:x}", Sha256::digest(&media)) != record.captions_sha256
+    {
+        return fail("WebVTT bytes differ from the caption export receipt");
+    }
+    Ok(record)
+}
+
 pub fn run(
     rights: &Path,
     render: &Path,
@@ -192,10 +227,10 @@ pub fn run(
     }
     let (vtt, cue_count) = transcript.render(packet.start_ms, receipt.caption_duration_ms)?;
     let captions_sha256 = format!("{:x}", Sha256::digest(vtt.as_bytes()));
-    clip::write_caption_sidecar(&packet, output, vtt.as_bytes())?;
+    clip::write_export(&packet, clip::Export::Captions, output, vtt.as_bytes())?;
     Ok(Receipt {
         schema_version: 1,
-        status: "caption-sidecar-local-draft",
+        status: "caption-sidecar-local-draft".into(),
         cue_count,
         clip_revision_sha256: receipt.clip_revision_sha256,
         clip_scope_sha256: receipt.clip_scope_sha256,
