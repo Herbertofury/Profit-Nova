@@ -891,6 +891,192 @@ fn ranking_rejects_unreviewed_scope_and_invalid_window_before_media_tools() {
     f.assert_no_stage();
 }
 
+fn plan_batch_cli(
+    f: &Fixture,
+    output: &str,
+    selection: &Value,
+    supplied_hash: Option<&str>,
+) -> Output {
+    let bytes = serde_json::to_vec(selection).unwrap();
+    let hash = format!("{:x}", Sha256::digest(&bytes));
+    fs::write(f.path("selection.json"), bytes).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_profit-nova"))
+        .current_dir(&f.0)
+        .args([
+            "plan-clip-batch",
+            "rights.json",
+            "private-fixture-source.mp4",
+            "highlights.json",
+            "selection.json",
+            output,
+            "--selection-sha256",
+            supplied_hash.unwrap_or(&hash),
+        ])
+        .output()
+        .unwrap()
+}
+
+fn exercise_batch(f: &Fixture, p: &Value, candidates: &[Value], ffmpeg: &Path, ffprobe: &Path) {
+    let mut selections: Vec<_> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let start = v["startMs"].as_u64().unwrap();
+            json!({"candidateNumber": i + 1, "startMs": start + 125, "endMs": start + 1625})
+        })
+        .collect();
+    selections.sort_unstable_by_key(|e| std::cmp::Reverse(e["startMs"].as_u64().unwrap()));
+    let highlights = fs::read(f.path("highlights.json")).unwrap();
+    let selection = json!({
+        "schemaVersion": 1,
+        "candidateReportSha256": format!("{:x}", Sha256::digest(&highlights)),
+        "choices": selections,
+    });
+
+    denied(
+        plan_batch_cli(f, "batch.json", &selection, Some(&"b".repeat(64))),
+        "selection bytes differ",
+    );
+    let mut wrong = selection.clone();
+    wrong["choices"][1] = wrong["choices"][0].clone();
+    denied(
+        plan_batch_cli(f, "batch.json", &wrong, None),
+        "select each ranked candidate at most once",
+    );
+    wrong = selection.clone();
+    wrong["choices"][0]["startMs"] = wrong["choices"][1]["startMs"].clone();
+    denied(
+        plan_batch_cli(f, "batch.json", &wrong, None),
+        "edited clip windows overlap",
+    );
+    wrong = selection.clone();
+    wrong["choices"][0]["endMs"] = json!(8001);
+    denied(
+        plan_batch_cli(f, "batch.json", &wrong, None),
+        "inside the scanned interval",
+    );
+    wrong = selection.clone();
+    wrong["choices"][0]["endMs"] = json!(wrong["choices"][0]["startMs"].as_u64().unwrap() + 999);
+    denied(
+        plan_batch_cli(f, "batch.json", &wrong, None),
+        "interval must be 1 to 60 seconds",
+    );
+
+    let mut alternate = p.clone();
+    alternate["destination"]["accountId"] = json!("private-fixture-different");
+    alternate["rights"]["destination"] = alternate["destination"].clone();
+    f.packet(&alternate);
+    denied(
+        plan_batch_cli(f, "batch.json", &selection, None),
+        "does not match the reviewed source and scan scope",
+    );
+    let mut expired = p.clone();
+    expired["rights"]["expiresAtUnix"] = json!(now());
+    f.packet(&expired);
+    denied(plan_batch_cli(f, "batch.json", &selection, None), "expired");
+    f.packet(p);
+    let mut edited_report = highlights.clone();
+    edited_report.push(b' ');
+    fs::write(f.path("highlights.json"), edited_report).unwrap();
+    denied(
+        plan_batch_cli(f, "batch.json", &selection, None),
+        "candidate report bytes differ",
+    );
+    fs::write(f.path("highlights.json"), &highlights).unwrap();
+    let clip_bytes = fs::read(f.path("private-fixture-source.mp4")).unwrap();
+    let mut wrong_bytes = clip_bytes.clone();
+    wrong_bytes[0] ^= 1;
+    fs::write(f.path("private-fixture-source.mp4"), wrong_bytes).unwrap();
+    denied(
+        plan_batch_cli(f, "batch.json", &selection, None),
+        "source digest differs",
+    );
+    fs::write(f.path("private-fixture-source.mp4"), &clip_bytes).unwrap();
+    assert!(!f.path("batch.json").exists());
+
+    let plan = plan_batch_cli(f, "batch.json", &selection, None);
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    assert!(plan.stderr.is_empty());
+    let redacted = String::from_utf8(plan.stdout).unwrap();
+    assert!(!redacted.contains("private-fixture"));
+    let bytes = fs::read(f.path("batch.json")).unwrap();
+    let receipt: Value = serde_json::from_str(&redacted).unwrap();
+    assert_eq!(
+        receipt,
+        json!({
+            "schemaVersion":1, "status":"local-batch-planned", "jobCount":2,
+            "planSha256":format!("{:x}", Sha256::digest(&bytes)),
+            "draftApproved":false, "rendered":false, "providerContacted":false, "published":false
+        })
+    );
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let jobs = body["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert!(
+        jobs[0]["renderPacket"]["endMs"].as_u64().unwrap()
+            <= jobs[1]["renderPacket"]["startMs"].as_u64().unwrap()
+    );
+    for job in jobs {
+        let id = job["jobId"].as_str().unwrap();
+        assert_eq!(id.len(), 64);
+        let leaf = job["outputLeaf"].as_str().unwrap();
+        assert_eq!(leaf, format!("clip-{id}.mp4"));
+        assert!(
+            !f.path(leaf).exists(),
+            "planning rendered unexpected output"
+        );
+        assert_eq!(job["renderPacket"]["rights"], p["rights"]);
+    }
+    assert_ne!(jobs[0]["jobId"], jobs[1]["jobId"]);
+    let again = plan_batch_cli(f, "batch.json", &selection, None);
+    assert!(again.status.success());
+    let replay: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(replay["status"], "identical-batch-already-planned");
+    assert_eq!(replay["planSha256"], receipt["planSha256"]);
+    assert_eq!(fs::read(f.path("batch.json")).unwrap(), bytes);
+
+    let mut reordered = selection.clone();
+    reordered["choices"].as_array_mut().unwrap().reverse();
+    denied(
+        plan_batch_cli(f, "batch.json", &reordered, None),
+        "destination must be a new batch JSON",
+    );
+    assert_eq!(fs::read(f.path("batch.json")).unwrap(), bytes);
+    let another = plan_batch_cli(f, "another-batch.json", &reordered, None);
+    assert!(another.status.success());
+    let other: Value =
+        serde_json::from_slice(&fs::read(f.path("another-batch.json")).unwrap()).unwrap();
+    assert_eq!(
+        body["jobs"], other["jobs"],
+        "same independently ordered choices must produce stable job IDs"
+    );
+
+    f.packet(&jobs[1]["renderPacket"]);
+    let leaf = jobs[1]["outputLeaf"].as_str().unwrap();
+    let rerender = cli(f, "private-fixture-source.mp4", leaf, ffmpeg, ffprobe);
+    assert!(
+        rerender.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rerender.stderr)
+    );
+    let rendered: Value = serde_json::from_slice(&rerender.stdout).unwrap();
+    assert_eq!(rendered["durationMs"], 1500);
+    let audio = ffmpeg_output(
+        ffmpeg,
+        f,
+        &[
+            "-v", "error", "-i", leaf, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+        ],
+    );
+    assert!(audio.len() > 8000 && audio.iter().all(|&b| b == 0));
+    f.packet(p);
+    f.assert_no_stage();
+}
+
 #[test]
 fn ranks_two_silent_visual_regions_and_renders_a_human_edited_pick() {
     let (ffmpeg, ffprobe) = match (
@@ -1014,44 +1200,7 @@ fn ranks_two_silent_visual_regions_and_renders_a_human_edited_pick() {
     assert!(next.status.success());
     assert_eq!(fs::read(f.path("repeat.json")).unwrap(), bytes);
 
-    // A caller edits the selected window inside its permission before rendering.
-    let mut edited = p.clone();
-    edited["startMs"] = json!(starts[1] + 125);
-    edited["endMs"] = json!(starts[1] + 1625);
-    f.packet(&edited);
-    let rerender = cli(
-        &f,
-        "private-fixture-source.mp4",
-        "edited.mp4",
-        &ffmpeg,
-        &ffprobe,
-    );
-    assert!(
-        rerender.status.success(),
-        "{}",
-        String::from_utf8_lossy(&rerender.stderr)
-    );
-    let rendered: Value = serde_json::from_slice(&rerender.stdout).unwrap();
-    assert_eq!(rendered["durationMs"], 1500);
-    let audio = ffmpeg_output(
-        &ffmpeg,
-        &f,
-        &[
-            "-v",
-            "error",
-            "-i",
-            "edited.mp4",
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            "8000",
-            "-f",
-            "s16le",
-            "pipe:1",
-        ],
-    );
-    assert!(audio.len() > 8000 && audio.iter().all(|&b| b == 0));
+    exercise_batch(&f, &p, highlights, &ffmpeg, &ffprobe);
 
     // No visual action in the exact opening interval is a real empty result.
     let mut still = p.clone();
