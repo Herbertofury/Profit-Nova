@@ -1,0 +1,8 @@
+/target/
+/out/
+/state/
+.env
+.env.*
+*.sqlite
+*.sqlite3
+*.key

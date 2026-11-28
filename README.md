@@ -1,2 +1,21 @@
-# Profit-Nova
-A local-first operations workspace for original creator work, authorized QA, and simulation-first market research.
+# Profit Nova
+
+A local-first operations workspace for turning research into real, reviewable work: original video and digital products, authorized quality assurance, and simulation-first market research.
+
+**Start here:** [Project wiki](https://github.com/Herbertofury/Profit-Nova/wiki) · [Build status and roadmap](https://github.com/Herbertofury/Profit-Nova/issues) · [Integration evidence](research/INTEGRATION-MATRIX.md)
+
+## What we are building
+
+| Room | Purpose | First usable result |
+| --- | --- | --- |
+| Command Center | Review the opportunity, expected costs, work in progress and exact approvals. | A local mission whose input, output and state can be inspected. |
+| Creator Studio | Prepare original media and useful companion digital products. | A tutorial brief, caption/shot draft and printable package ready for review. |
+| QA Lab | Test authorized web, Android, iOS, desktop and game builds in isolated runners. | A reproducible test report, separate from paid human-only research. |
+| Market Lab | Explore strategies with historical replay and paper simulation. | A labeled reproducible report including assumptions, costs and uncertainty. |
+| Operations | Keep an auditable timeline, local workspace and approval history. | Exportable evidence that survives cancellation or restart. |
+
+## Continuity
+
+Profit Nova continues the **PCX-032 Profit Nova / PRJ-013 Money App / Money Rooms** project. The [earlier project wiki](https://github.com/Herbertofury/ProjectDump/blob/main/wikis/PCX-032-profit-nova.md) documents the v39 design lineage. An older runnable checkout is not verified. This repository is the dedicated public development home, not a claim of recovered binaries or full implementation.
+
+Draft work and sandbox reports are never displayed as earnings. Live brokerage execution, payouts, account secrets and unattended public posting are not part of the first release. See the [workflow and review boundaries](wiki/Workflow-and-Review.md).
