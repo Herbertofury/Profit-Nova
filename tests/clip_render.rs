@@ -1080,6 +1080,57 @@ fn run_planned_clip(f: &Fixture, job: &str, plan: &str, ffmpeg: &Path, ffprobe: 
         .unwrap()
 }
 
+fn inspect_cli(f: &Fixture, plan: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_profit-nova"))
+        .current_dir(&f.0)
+        .args([
+            "inspect-clip-batch",
+            "rights.json",
+            "private-fixture-source.mp4",
+            "batch.json",
+            ".",
+            "--plan-sha256",
+            plan,
+        ])
+        .env("PROFIT_NOVA_FFMPEG", f.path("must-not-start"))
+        .env("PROFIT_NOVA_FFPROBE", f.path("must-not-start"))
+        .output()
+        .unwrap()
+}
+
+fn observed_batch(f: &Fixture, plan: &str, states: [&str; 2]) -> Value {
+    let out = inspect_cli(f, plan);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stderr.is_empty());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("private-fixture"));
+    let body: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["status"], "local-batch-status");
+    assert_eq!(body["planSha256"], plan);
+    assert_eq!(body["published"], false);
+    assert_eq!(body["draftApproved"], false);
+    assert_eq!(body["providerContacted"], false);
+    assert_eq!(body["jobs"].as_array().unwrap().len(), 2);
+    for (i, want) in states.iter().enumerate() {
+        assert_eq!(body["jobs"][i]["state"], *want);
+        assert_eq!(
+            body["jobs"][i].get("clipRevisionSha256").is_some(),
+            *want == "verified"
+        );
+    }
+    for key in ["missing", "incomplete", "conflicting", "verified"] {
+        assert_eq!(
+            body["counts"][key],
+            states.iter().filter(|&&v| v == key).count()
+        );
+    }
+    body
+}
+
 fn exercise_planned_execution(
     f: &Fixture,
     authority: &Value,
@@ -1096,6 +1147,12 @@ fn exercise_planned_execution(
     let first_folder = format!("job-{first_id}");
     let second_folder = format!("job-{second_id}");
     let no_tool = f.path("must-not-start");
+    let missing = observed_batch(f, &plan, ["missing", "missing"]);
+    assert_eq!(missing["jobs"][0]["jobId"], first_id);
+    assert_eq!(missing["jobs"][1]["jobId"], second_id);
+    assert!(!f.path(&first_folder).exists());
+    assert!(!f.path(&second_folder).exists());
+    denied(inspect_cli(f, &"e".repeat(64)), "plan bytes differ");
     denied(
         run_planned_clip(f, second_id, &"a".repeat(64), &no_tool, &no_tool),
         "plan bytes differ",
@@ -1111,6 +1168,7 @@ fn exercise_planned_execution(
         run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
         "does not match the current rights",
     );
+    denied(inspect_cli(f, &plan), "does not match the current rights");
     f.packet(authority);
     assert!(!f.path(&second_folder).exists());
 
@@ -1129,6 +1187,13 @@ fn exercise_planned_execution(
     fs::create_dir(f.path(&first_folder)).unwrap();
     let incomplete = f.path(&first_folder).join(first_leaf);
     fs::write(&incomplete, b"partial file").unwrap();
+    observed_batch(f, &plan, ["incomplete", "missing"]);
+    let wrong_type = f.path(&first_folder).join("render-receipt.json");
+    fs::create_dir(&wrong_type).unwrap();
+    observed_batch(f, &plan, ["conflicting", "missing"]);
+    assert!(wrong_type.is_dir());
+    assert_eq!(fs::read(&incomplete).unwrap(), b"partial file");
+    fs::remove_dir(&wrong_type).unwrap();
     denied(
         run_planned_clip(f, first_id, &plan, &no_tool, &no_tool),
         "in progress or incomplete",
@@ -1202,6 +1267,14 @@ fn exercise_planned_execution(
     );
     assert!(audio.len() > 8000 && audio.iter().all(|&b| b == 0));
 
+    let checked = observed_batch(f, &plan, ["incomplete", "verified"]);
+    assert_eq!(
+        checked["jobs"][1]["clipRevisionSha256"],
+        render_receipt["clipRevisionSha256"]
+    );
+    assert_eq!(fs::read(&actual).unwrap(), original_media);
+    assert_eq!(fs::read(&actual_receipt).unwrap(), receipt_bytes);
+
     let existing = run_planned_clip(f, second_id, &plan, &no_tool, &no_tool);
     assert!(
         existing.status.success(),
@@ -1220,6 +1293,7 @@ fn exercise_planned_execution(
     let mut wrong_media = original_media.clone();
     wrong_media[0] ^= 1;
     fs::write(&actual, &wrong_media).unwrap();
+    observed_batch(f, &plan, ["incomplete", "conflicting"]);
     denied(
         run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
         "conflict with the exact local render receipt",
@@ -1230,6 +1304,7 @@ fn exercise_planned_execution(
     wrong_receipt["clipScopeSha256"] = json!("a".repeat(64));
     let changed_receipt_bytes = serde_json::to_vec(&wrong_receipt).unwrap();
     fs::write(&actual_receipt, &changed_receipt_bytes).unwrap();
+    observed_batch(f, &plan, ["incomplete", "conflicting"]);
     denied(
         run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
         "conflict with the exact local render receipt",
@@ -1242,11 +1317,13 @@ fn exercise_planned_execution(
     let mut wrong_src = source.clone();
     wrong_src[0] ^= 1;
     fs::write(&src, &wrong_src).unwrap();
+    denied(inspect_cli(f, &plan), "source digest differs");
     denied(
         run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
         "source digest differs",
     );
     fs::write(&src, source).unwrap();
+    observed_batch(f, &plan, ["incomplete", "verified"]);
     assert!(fs::read_dir(f.path(&second_folder)).unwrap().count() == 2);
     f.assert_no_stage();
 }

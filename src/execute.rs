@@ -1,7 +1,10 @@
 //! Explicitly render one selected local job; never adopt an unverified artifact.
 use crate::{Result, batch, clip, fail, format_json};
 use serde::Serialize;
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 const RECEIPT_LEAF: &str = "render-receipt.json";
 
@@ -21,6 +24,161 @@ pub struct Receipt {
     published: bool,
 }
 
+struct JobPaths {
+    folder_name: String,
+    folder: PathBuf,
+    media: PathBuf,
+    receipt: PathBuf,
+}
+
+impl JobPaths {
+    fn new(workspace: &Path, job: &batch::Job) -> Self {
+        let folder_name = format!("job-{}", job.job_id);
+        let folder = workspace.join(&folder_name);
+        let media = folder.join(&job.output_leaf);
+        let receipt = folder.join(RECEIPT_LEAF);
+        Self {
+            folder_name,
+            folder,
+            media,
+            receipt,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathKind {
+    Missing,
+    Directory,
+    File,
+    Conflict,
+}
+
+fn path_kind(path: &Path) -> PathKind {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if crate::reparse(&meta) => PathKind::Conflict,
+        Ok(meta) if meta.is_dir() => PathKind::Directory,
+        Ok(meta) if meta.is_file() => PathKind::File,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => PathKind::Missing,
+        _ => PathKind::Conflict,
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JobStatus {
+    job_id: String,
+    state: &'static str,
+    output_folder: String,
+    output_leaf: String,
+    receipt_leaf: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    clip_revision_sha256: Option<String>,
+}
+
+#[derive(Default, Serialize)]
+struct Counts {
+    missing: usize,
+    incomplete: usize,
+    conflicting: usize,
+    verified: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchStatus<'a> {
+    schema_version: u8,
+    status: &'static str,
+    plan_sha256: &'a str,
+    counts: Counts,
+    jobs: Vec<JobStatus>,
+    draft_approved: bool,
+    provider_contacted: bool,
+    published: bool,
+}
+
+pub fn inspect<'a>(paths: [&Path; 4], plan_sha256: &'a str) -> Result<BatchStatus<'a>> {
+    let [rights, source, plan, workspace] = paths;
+    let authority = clip::load_packet(rights)?;
+    let now = clip::epoch_now()?;
+    authority.approved_duration(now)?;
+    let jobs = batch::load_plan_jobs(&authority, plan, plan_sha256, now)?;
+    let workspace = checked_workspace(workspace)?;
+    clip::verify_source_bytes(&authority, source)?;
+
+    let mut counts = Counts::default();
+    let mut report = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        let paths = JobPaths::new(&workspace, &job);
+        let packet = &job.render_packet;
+        let duration = packet.approved_duration(now)?;
+        let mut digest = None;
+        let state = match path_kind(&paths.folder) {
+            PathKind::Missing => {
+                counts.missing += 1;
+                "missing"
+            }
+            PathKind::Directory if clip::local_path(&paths.folder).is_ok() => {
+                match (path_kind(&paths.media), path_kind(&paths.receipt)) {
+                    (PathKind::Missing, PathKind::Missing | PathKind::File)
+                    | (PathKind::File, PathKind::Missing) => {
+                        counts.incomplete += 1;
+                        "incomplete"
+                    }
+                    (PathKind::File, PathKind::File) => {
+                        match clip::verify_render(packet, &paths.receipt, &paths.media, duration) {
+                            Ok(receipt) => {
+                                digest = Some(receipt.clip_revision_sha256);
+                                counts.verified += 1;
+                                "verified"
+                            }
+                            Err(_) => {
+                                counts.conflicting += 1;
+                                "conflicting"
+                            }
+                        }
+                    }
+                    _ => {
+                        counts.conflicting += 1;
+                        "conflicting"
+                    }
+                }
+            }
+            _ => {
+                counts.conflicting += 1;
+                "conflicting"
+            }
+        };
+        report.push(JobStatus {
+            job_id: job.job_id,
+            state,
+            output_folder: paths.folder_name,
+            output_leaf: job.output_leaf,
+            receipt_leaf: RECEIPT_LEAF,
+            clip_revision_sha256: digest,
+        });
+    }
+    authority.approved_duration(clip::epoch_now()?)?;
+    Ok(BatchStatus {
+        schema_version: 1,
+        status: "local-batch-status",
+        plan_sha256,
+        counts,
+        jobs: report,
+        draft_approved: false,
+        provider_contacted: false,
+        published: false,
+    })
+}
+
+fn checked_workspace(path: &Path) -> Result<PathBuf> {
+    let workspace = clip::local_path(path)?;
+    if !workspace.is_dir() {
+        return fail("planned jobs require an existing local workspace directory");
+    }
+    Ok(workspace)
+}
+
 fn exists(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -37,14 +195,13 @@ pub fn run(paths: [&Path; 6], job_id: &str, plan_sha256: &str) -> Result<Receipt
     let job = batch::load_selected_job(&authority, plan, plan_sha256, job_id, now)?;
     let packet = &job.render_packet;
     let duration = packet.approved_duration(now)?;
-    let workspace = clip::local_path(workspace)?;
-    if !workspace.is_dir() {
-        return fail("planned jobs require an existing local workspace directory");
-    }
-    let output_folder = format!("job-{}", job.job_id);
-    let folder = workspace.join(&output_folder);
-    let media = folder.join(&job.output_leaf);
-    let receipt = folder.join(RECEIPT_LEAF);
+    let workspace = checked_workspace(workspace)?;
+    let JobPaths {
+        folder_name: output_folder,
+        folder,
+        media,
+        receipt,
+    } = JobPaths::new(&workspace, &job);
     // Atomic directory reservation prevents two invocations from both rendering
     // the same job. Only the caller that made the folder may write new artifacts.
     let create = {

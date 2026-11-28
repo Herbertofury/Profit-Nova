@@ -78,8 +78,23 @@ pub(super) fn load_selected_job(
     job_id: &str,
     now: u64,
 ) -> Result<Job> {
-    if !campaign::digest(expected) || !campaign::digest(job_id) {
-        return fail("plan SHA-256 and job ID must be 64 lowercase hexadecimal characters");
+    if !campaign::digest(job_id) {
+        return fail("job ID must be 64 lowercase hexadecimal characters");
+    }
+    load_plan_jobs(authority, path, expected, now)?
+        .into_iter()
+        .find(|job| job.job_id == job_id)
+        .ok_or_else(|| "selected job ID is not in this exact batch".into())
+}
+
+pub(super) fn load_plan_jobs(
+    authority: &clip::Packet,
+    path: &Path,
+    expected: &str,
+    now: u64,
+) -> Result<Vec<Job>> {
+    if !campaign::digest(expected) {
+        return fail("plan SHA-256 must be 64 lowercase hexadecimal characters");
     }
     let data = local_json(path, "batch plan")?;
     if hash(&data) != expected {
@@ -129,10 +144,7 @@ pub(super) fn load_selected_job(
         *selected = true;
         last_end = packet.end_ms;
     }
-    plan.jobs
-        .into_iter()
-        .find(|job| job.job_id == job_id)
-        .ok_or_else(|| "selected job ID is not in this exact batch".into())
+    Ok(plan.jobs)
 }
 
 pub fn run(

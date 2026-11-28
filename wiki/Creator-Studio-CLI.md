@@ -369,3 +369,25 @@ Two invocations cannot both reserve the same new job. Use the returned
 `export-captions` for that exact clip. A local render receipt is not draft
 approval, publication evidence, or payout verification. This command does
 not launch the other jobs in the plan or connect to a provider.
+
+### Inspect the entire batch without starting jobs
+
+```sh
+cargo run --locked -- inspect-clip-batch RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE \
+  --plan-sha256 PLAN_SHA256
+```
+
+Use the same current rights, exact source MP4, original batch and workspace
+as `run-planned-clip`. The command checks their identities and reports one
+state per job without launching FFmpeg, creating folders, or rewriting
+artifacts. It is a point-in-time read, not a way to detect a running process.
+
+| State | Meaning |
+| --- | --- |
+| `missing` | No deterministic job folder exists. |
+| `incomplete` | The folder exists but one or both expected files are missing. It may still be rendering. |
+| `conflicting` | An existing path is not an expected regular file or directory, or its media and receipt cannot be verified together. Inspect the files yourself. Nothing was replaced. |
+| `verified` | The persisted receipt matches the job scope and exact MP4 bytes. Only these jobs are counted verified. |
+
+The report includes the verified clip digest only for jobs in that last
+state. A verified local render is not draft approval, publication or payment.
