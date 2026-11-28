@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0a0f">
+<meta name="description" content="Profit Nova Launch Desk. Pick a zero-upfront plan, verify your original download, and track launch progress locally.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
+<link rel="icon" href="./assets/nova.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./assets/site.css">
+<link rel="stylesheet" href="./assets/launch-desk.css">
+<script type="module" src="./assets/launch-desk.js"></script>
+<title>Launch Desk · Profit Nova</title>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top"><div class="shell mast">
+  <a class="brand" href="./"><img src="./assets/nova.svg" alt="" width="36" height="36"><span>Profit<span class="logo-space"> Nova</span></span></a>
+  <nav aria-label="Workshop"><a href="./#studio">Creator Studio</a><a aria-current="page" href="./launch-desk.html">Launch Desk</a><a href="https://github.com/Herbertofury/Profit-Nova/wiki">Wiki</a></nav>
+</div></header>
+<main class="shell launch" id="main" tabindex="-1">
+  <section class="launch-intro" aria-labelledby="launch-title">
+    <div><p class="eyebrow"><span aria-hidden="true">✳</span> Operations &amp; Audit</p><h1 id="launch-title">Launch <em>Desk.</em></h1><p class="lead">Take one original download from idea to a checked delivery link. Start on a free plan and record real results separately.</p></div>
+    <div class="launch-plan">
+      <div class="launch-emblem" aria-hidden="true">✦</div>
+      <div><p class="eyebrow mint-text">Recommended first route</p><strong>Payhip Free</strong><p>$0 upfront · $0 per month</p><p>5% platform fee per completed sale, plus your payment processor’s fees.</p><a href="https://payhip.com/pricing">Official pricing</a></div>
+    </div>
+  </section>
+  <noscript><p class="notice">The checklist can still be marked off for this visit. Forecast, saving, and export require JavaScript.</p></noscript>
+
+  <div class="launch-grid">
+    <section class="card checklist-card" aria-labelledby="gate-title">
+      <div class="card-title"><div><p class="eyebrow warm">First original download</p><h2 id="gate-title">Ready before live</h2></div><output id="gate-progress" class="counter" aria-live="polite">0 / 6 checked</output></div>
+      <p>Start with a <strong>backup restore spot-check</strong>: a printable for safely restoring a harmless test file to a separate folder and comparing the two copies.</p>
+      <p class="inline-links"><a href="./#studio">Open the sample brief</a><a href="./field-sheet.html">Open the planning worksheet</a></p>
+      <fieldset class="launch-gates">
+        <legend class="sr-only">Launch checks</legend>
+        <div class="gate"><label><input type="checkbox" data-gate="prepare"><span><strong>Finish the original files.</strong><small>Open the final download, preview it on a phone and test one print. Keep private data and assets you don’t have rights to out.</small></span></label></div>
+        <div class="gate"><label><input type="checkbox" data-gate="offer"><span><strong>Write a clear listing.</strong><small>Say who it helps, exactly what they receive, what they need and what it doesn’t promise. Add a legible preview and support details.</small></span></label></div>
+        <div class="gate"><label><input type="checkbox" data-gate="provider"><span><strong>Set up Payhip Free yourself.</strong><small>Sign up on Payhip and complete the processor’s eligibility and identity checks on its site. No credentials or identity documents go here.</small></span></label></div>
+        <div class="gate"><label><input type="checkbox" data-gate="unlisted"><span><strong>Stage the listing as unlisted.</strong><small>Attach the checked files, confirm the price and hold the link until you finish a buyer-side test.</small></span></label><a href="https://help.payhip.com/article/351-product-visibility">Visibility settings</a></div>
+        <div class="gate"><label><input type="checkbox" data-gate="delivery"><span><strong>Test delivery without paying.</strong><small>Use Payhip’s 100%-off test method. In a separate browser session, check the email and open the file, then remove the coupon. This checks delivery, not payment or payout.</small></span></label><a href="https://help.payhip.com/article/107-testing-checkout-flow">Payhip test instructions</a></div>
+        <div class="gate"><label><input type="checkbox" data-gate="live"><span><strong>Publish only after review.</strong><small>Check the public listing and delivery link yourself. Keep the listing, checkout and payments on your provider’s site.</small></span></label></div>
+      </fieldset>
+    </section>
+
+    <div class="launch-side">
+      <section class="card" aria-labelledby="forecast-title">
+        <p class="eyebrow mint-text">Planning estimate</p><h2 id="forecast-title">Per-sale forecast</h2><p>USD, one full-price sale. Enter your actual processor rate if you know it; leave it blank otherwise.</p>
+        <div class="forecast-inputs">
+          <label for="price">Price <span>(USD)</span></label><input id="price" type="text" inputmode="decimal" maxlength="9" placeholder="e.g. 7.00" autocomplete="off">
+          <div><label for="rate">Processor rate <span>(%)</span></label><input id="rate" type="text" inputmode="decimal" maxlength="6" placeholder="Unknown" autocomplete="off"></div>
+          <div><label for="fixed">Fixed fee <span>(USD)</span></label><input id="fixed" type="text" inputmode="decimal" maxlength="7" placeholder="Unknown" autocomplete="off"></div>
+        </div>
+        <dl class="forecast-results" aria-live="polite">
+          <div><dt>Payhip estimate (5%)</dt><dd id="platform-fee">Not calculated</dd></div>
+          <div><dt>Processor estimate</dt><dd id="processor-fee">Not calculated</dd></div>
+          <div class="net"><dt>Estimated net</dt><dd id="net">Not calculated</dd></div>
+        </dl>
+        <p id="forecast-note" class="fine-print">Excludes taxes, discounts, refunds, disputes, conversion and other processor charges. Not a receipt, balance or payout.</p>
+      </section>
+
+      <section class="card receipt-card" aria-labelledby="receipt-title">
+        <p class="eyebrow">Actual record</p><h2 id="receipt-title">Owner-reported payout</h2><p>Optional: enter only the date and USD amount of a payout that has arrived and that you matched to your processor records. Do not enter buyer, account or transaction identifiers.</p>
+        <div class="receipt-inputs">
+          <div><label for="receipt-date">Date received</label><input id="receipt-date" type="date" autocomplete="off"></div>
+          <div><label for="receipt-amount">Amount <span>(USD)</span></label><input id="receipt-amount" type="text" inputmode="decimal" maxlength="9" placeholder="Not recorded" autocomplete="off"></div>
+        </div>
+        <label class="check"><input id="receipt-verified" type="checkbox"> I matched this to a received payout</label>
+        <p class="actual" id="receipt-state" aria-live="polite">No payout recorded.</p>
+        <p class="fine-print">Owner-reported. Not verified by Profit Nova or connected to any platform. A $0 delivery test or forecast is not a payout.</p>
+      </section>
+    </div>
+  </div>
+
+  <section class="card local-desk" aria-labelledby="local-title">
+    <div><h2 id="local-title">Keep your launch notes</h2><p>Save to this browser only or download a JSON copy. Nothing is sent to a server. Don’t use local saving on a shared device.</p></div>
+    <div class="actions">
+      <button class="button primary" id="save-local" type="button" disabled>Save on this browser</button>
+      <button class="button ghost" id="export-local" type="button" disabled>Export notes</button>
+      <button class="button ghost erase" id="clear-local" type="button" disabled>Clear</button>
+    </div>
+    <p class="status" id="local-status" role="status"></p>
+  </section>
+</main>
+<footer class="shell foot"><a class="brand" href="./"><img alt="" src="./assets/nova.svg" width="25" height="25"><span>Profit Nova</span></a><p>No sales account, checkout or payout connection on this page.</p><nav aria-label="Project resources"><a href="https://github.com/Herbertofury/Profit-Nova">Source</a><a href="https://github.com/Herbertofury/Profit-Nova/issues">Issues</a></nav></footer>
+</body>
+</html>
