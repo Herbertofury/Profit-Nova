@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "campaignId": "synthetic-clipping",
+  "sourceAssetSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "clipRevisionSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "destination": {"platform": "youtube", "accountId": "fixture-account"},
+  "submissionWindowSeconds": 1800,
+  "asOfUnix": 1800001740,
+  "rights": {
+    "campaignId": "synthetic-clipping",
+    "evidenceId": "fixture-license",
+    "sourceAssetSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "destination": {"platform": "youtube", "accountId": "fixture-account"},
+    "monetizationAllowed": true,
+    "validFromUnix": 1799999000,
+    "expiresAtUnix": 1800010000
+  },
+  "draftApproval": {
+    "campaignId": "synthetic-clipping",
+    "revisionSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "destination": {"platform": "youtube", "accountId": "fixture-account"},
+    "approvedAtUnix": 1799999900
+  },
+  "publication": {
+    "postId": "fixture-post",
+    "revisionSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "destination": {"platform": "youtube", "accountId": "fixture-account"},
+    "publishedAtUnix": 1800000000,
+    "timestampEvidenceId": "fixture-publication-clock"
+  },
+  "recordedSubmissions": []
+}
