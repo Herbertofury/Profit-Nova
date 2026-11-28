@@ -33,9 +33,21 @@ jobs:
           /usr/bin/ffmpeg -version
           PROFIT_NOVA_FFMPEG=/usr/bin/ffmpeg PROFIT_NOVA_FFPROBE=/usr/bin/ffprobe \
             cargo test --locked --test clip_render -- --nocapture
+          CARGO_INCREMENTAL=0 cargo build --release --locked
+          mkdir "$RUNNER_TEMP/profit-nova-portable"
+          python3 scripts/package_portable.py --target linux-x86_64 --binary target/release/profit-nova \
+            --output "$RUNNER_TEMP/profit-nova-portable/Profit-Nova-Linux-x86_64.zip" \
+            --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe
       - name: Round trip the original example from the public CLI
         shell: bash
         run: |
           cargo run --locked -- plan examples/backup-restore-spot-check.json
           cargo run --locked -- bundle examples/backup-restore-spot-check.json out
           cargo run --locked -- verify out
+      - name: Retain verified unsigned candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: profit-nova-unsigned-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/profit-nova-portable/
+          if-no-files-found: error
+          retention-days: 7
