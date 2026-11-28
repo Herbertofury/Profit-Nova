@@ -261,3 +261,41 @@ only reports outcome, remaining check keys, and the handoff digest.
 - **Refused:** revoked or expired rights, changed assets or hashes, and
   inconsistent scope never produce a handoff. No platform was contacted,
   nothing was posted or submitted, and no payment was verified.
+
+## Find candidate in/out points in quiet footage
+
+Use the same private rights packet and exact source file as `render-clip`.
+Set the packet's `startMs` / `endMs` to the authorized interval you want to
+inspect (up to 60 seconds, within its existing approved bounds). Then run:
+
+```sh
+cargo run --locked -- rank-clip-candidates RIGHTS.json SOURCE.mp4 NEW.json \
+  --window-ms 8000 --ffmpeg /path/to/ffmpeg --ffprobe /path/to/ffprobe
+```
+
+The window is a fixed proposed duration, at least 1,000 ms and a multiple of
+250 ms, no longer than the inspected interval. Pick a shorter window when
+inspecting a shorter source range. The tool verifies the source digest and
+permission before analyzing, using only the same supported local H.264/AAC
+MP4 profile as the renderer. A silent AAC track is supported.
+
+- **What it ranks:** repeated visual changes in tiny grayscale samples taken
+  four times a second. One isolated cut is insufficient. Candidates are
+  sorted by activity (earliest breaks ties) and the report selects at most
+  five non-overlapping windows. The score is visual change, not editorial
+  quality, viewer interest, eligibility, or money. Quiet, still, or
+  slower-paced footage may yield no candidates. No audio analysis, model,
+  downloaded footage, publishing, or account operation is involved.
+- **What to edit:** preview a candidate in your own editor and listen for
+  clean boundaries. Copy its source-relative `startMs` and `endMs` into a
+  separate copy of the rights packet, adjust them by hand within the
+  approved range, then run `render-clip`. Keep the original permission
+  fields unchanged. The candidate file is advisory and does not approve a
+  render, caption, or post.
+- **What stays local:** the fresh, atomically written report contains the
+  analyzed source and scope hashes, actual sampled range, scores, and in/out
+  points, not paths, raw account or campaign IDs, thumbnails, or text from
+  the video. The local temporary source copy is cleaned up on normal exit;
+  only in-memory thumbnails are analyzed. Use a local hard-link-capable
+  workspace. Repeat analysis on another explicitly reviewed interval when
+  checking long material; this command does not scan a full VOD automatically.
