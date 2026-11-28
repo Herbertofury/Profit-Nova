@@ -18,7 +18,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Exercise the portable CLI and format fixtures
+        if: runner.os == 'Linux'
         run: cargo test --locked
+      - name: Exercise Windows CLI and real offline media on NTFS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/test-windows-media.ps1
       - name: Exercise offline media rendering with distribution FFmpeg
         if: runner.os == 'Linux'
         shell: bash
