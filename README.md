@@ -17,6 +17,27 @@ cargo run --locked -- verify out
 Use a new output directory. To generate a PDF directly, add `--typst /absolute/path/to/typst` to the bundle command using a trusted local Typst executable. Keep the JSON brief and output in your own workspace.
 [Full CLI reference, including offline vertical clip rendering](wiki/Creator-Studio-CLI.md).
 
+### Unsigned portable candidates
+
+The Creator Studio workflow makes Windows and Linux x86-64 ZIP candidates as
+temporary workflow artifacts, not public releases. The ZIP contains a ready
+CLI, the offline guide, notices and a synthetic demo. FFmpeg/FFprobe are
+separate. For a local source build, use stable Rust, Python 3.11+ and Git:
+
+```sh
+cargo build --release --locked
+python3 scripts/package_portable.py --binary target/release/profit-nova --target linux-x86_64 \
+  --output Profit-Nova-Linux-x86_64.zip --ffmpeg /usr/bin/ffmpeg --ffprobe /usr/bin/ffprobe
+```
+
+On Windows use `python`, target `windows-x86_64`, binary
+`target/release/profit-nova.exe` and full local tool paths. Pass both FFmpeg
+paths to verify the actual unpacked workflow before writing the candidate;
+leave both out for a package-only build. The archive and SHA-256 sidecar use
+fresh files. The ZIP is deterministic for identical binary, notices,
+content and manifest inputs; it does not promise byte-identical compilation
+across compiler versions, host paths or platforms.
+
 ## What we are building
 
 | Room | Purpose | First usable result |
