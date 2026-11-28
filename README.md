@@ -6,7 +6,7 @@ A local-first operations workspace for turning research into real, reviewable wo
 
 ## Creator Studio CLI
 
-The local CLI produces an editable shot list, draft WebVTT captions, a printable HTML handout and its Typst source, plus a SHA-256 verification manifest. It does not record, publish or connect to accounts. A separate offline command cuts an existing, rights-reviewed local MP4 into a verified vertical draft using explicitly selected FFmpeg tools. Export an optional WebVTT sidecar from text and timing you reviewed against that exact clip, then turn rights and disclosure checks into a private handoff.
+The local CLI produces an editable shot list, draft WebVTT captions, a printable HTML handout and its Typst source, plus a SHA-256 verification manifest. It does not record, publish or connect to accounts. A separate offline command cuts an existing, rights-reviewed local MP4 into a verified vertical draft using explicitly selected FFmpeg tools. Export an optional WebVTT sidecar from text and timing you reviewed against that exact clip, then turn rights and disclosure checks into a private handoff. To find possible in/out points in quiet footage, rank local visual activity without a speech model.
 
 ```sh
 cargo run --locked -- plan examples/backup-restore-spot-check.json

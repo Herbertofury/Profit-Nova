@@ -828,3 +828,283 @@ fn renders_actual_vertical_clip_with_correct_content_audio_timing_and_privacy() 
     );
     f.assert_no_stage();
 }
+
+fn rank_cli(
+    f: &Fixture,
+    source: &str,
+    output: &str,
+    window: &str,
+    ffmpeg: &Path,
+    ffprobe: &Path,
+) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_profit-nova"))
+        .current_dir(&f.0)
+        .args([
+            "rank-clip-candidates",
+            "rights.json",
+            source,
+            output,
+            "--window-ms",
+            window,
+            "--ffmpeg",
+        ])
+        .arg(ffmpeg)
+        .arg("--ffprobe")
+        .arg(ffprobe)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn ranking_rejects_unreviewed_scope_and_invalid_window_before_media_tools() {
+    let f = Fixture::new("rank-preflight");
+    let no_tool = f.path("must-not-start");
+    let p = packet(&"a".repeat(64));
+    f.packet(&p);
+    denied(
+        rank_cli(&f, "any.mp4", "rank.json", "999", &no_tool, &no_tool),
+        "multiple of 250",
+    );
+    denied(
+        rank_cli(&f, "any.mp4", "rank.json", "1750", &no_tool, &no_tool),
+        "inside the reviewed interval",
+    );
+    denied_exact(
+        rank_cli(
+            &f,
+            "https://example.invalid/private-fixture.mp4",
+            "rank.json",
+            "1000",
+            &no_tool,
+            &no_tool,
+        ),
+        "media URLs are not accepted; use a local path",
+    );
+    let mut p = p;
+    p["rights"]["expiresAtUnix"] = json!(now());
+    f.packet(&p);
+    denied(
+        rank_cli(&f, "any.mp4", "rank.json", "1000", &no_tool, &no_tool),
+        "expired",
+    );
+    assert!(!f.path("rank.json").exists());
+    f.assert_no_stage();
+}
+
+#[test]
+fn ranks_two_silent_visual_regions_and_renders_a_human_edited_pick() {
+    let (ffmpeg, ffprobe) = match (
+        env::var_os("PROFIT_NOVA_FFMPEG"),
+        env::var_os("PROFIT_NOVA_FFPROBE"),
+    ) {
+        (Some(m), Some(p)) => (PathBuf::from(m), PathBuf::from(p)),
+        (None, None) => {
+            eprintln!("visual ranking smoke requires PROFIT_NOVA_FFMPEG and PROFIT_NOVA_FFPROBE");
+            return;
+        }
+        _ => panic!("set both tool paths for the real smoke test"),
+    };
+    let f = Fixture::new("rank actual");
+    ffmpeg_output(
+        &ffmpeg,
+        &f,
+        &[
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=gray:s=320x180:r=24:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=gray:s=320x180:r=24:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo:d=8",
+            "-filter_complex",
+            "[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "4:a",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-metadata",
+            &format!("comment={PRIVATE}"),
+            "private-fixture-source.mp4",
+        ],
+    );
+    let media = fs::read(f.path("private-fixture-source.mp4")).unwrap();
+    let mut p = packet(&format!("{:x}", Sha256::digest(&media)));
+    p["startMs"] = json!(250);
+    p["endMs"] = json!(8000);
+    p["rights"]["approvedStartMs"] = json!(0);
+    p["rights"]["approvedEndMs"] = json!(8000);
+    f.packet(&p);
+
+    let prepare = rank_cli(
+        &f,
+        "private-fixture-source.mp4",
+        "highlights.json",
+        "1750",
+        &ffmpeg,
+        &ffprobe,
+    );
+    assert!(
+        prepare.status.success(),
+        "{}",
+        String::from_utf8_lossy(&prepare.stderr)
+    );
+    assert!(prepare.stderr.is_empty());
+    let bytes = fs::read(f.path("highlights.json")).unwrap();
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(report["algorithm"], "sampled-visual-activity-v1");
+    assert_eq!(report["sourceAssetSha256"], p["sourceAssetSha256"]);
+    assert_eq!(report["analysisScopeSha256"].as_str().unwrap().len(), 64);
+    assert_eq!(report["scannedStartMs"], 250);
+    assert_eq!(report["scannedEndMs"], 8000);
+    assert_eq!(report["sampledFrameCount"], 31);
+    assert_eq!(report["humanReviewRequired"], true);
+    assert_eq!(report["providerContacted"], false);
+    assert_eq!(report["published"], false);
+    assert!(!String::from_utf8_lossy(&bytes).contains("private-fixture"));
+    let receipt: Value = serde_json::from_slice(&prepare.stdout).unwrap();
+    assert_eq!(
+        receipt["reportSha256"],
+        format!("{:x}", Sha256::digest(&bytes))
+    );
+    let highlights = report["candidates"].as_array().unwrap();
+    assert_eq!(highlights.len(), 2, "{highlights:?}");
+    let mut starts: Vec<_> = highlights
+        .iter()
+        .map(|v| v["startMs"].as_u64().unwrap())
+        .collect();
+    starts.sort_unstable();
+    assert!((1750..=2500).contains(&starts[0]), "{starts:?}");
+    assert!((5750..=6250).contains(&starts[1]), "{starts:?}");
+    for window in highlights {
+        assert_eq!(
+            window["endMs"].as_u64().unwrap() - window["startMs"].as_u64().unwrap(),
+            1750
+        );
+        assert!((1..=1000).contains(&window["activityScorePermille"].as_u64().unwrap()));
+    }
+    let next = rank_cli(
+        &f,
+        "private-fixture-source.mp4",
+        "repeat.json",
+        "1750",
+        &ffmpeg,
+        &ffprobe,
+    );
+    assert!(next.status.success());
+    assert_eq!(fs::read(f.path("repeat.json")).unwrap(), bytes);
+
+    // A caller edits the selected window inside its permission before rendering.
+    let mut edited = p.clone();
+    edited["startMs"] = json!(starts[1] + 125);
+    edited["endMs"] = json!(starts[1] + 1625);
+    f.packet(&edited);
+    let rerender = cli(
+        &f,
+        "private-fixture-source.mp4",
+        "edited.mp4",
+        &ffmpeg,
+        &ffprobe,
+    );
+    assert!(
+        rerender.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rerender.stderr)
+    );
+    let rendered: Value = serde_json::from_slice(&rerender.stdout).unwrap();
+    assert_eq!(rendered["durationMs"], 1500);
+    let audio = ffmpeg_output(
+        &ffmpeg,
+        &f,
+        &[
+            "-v",
+            "error",
+            "-i",
+            "edited.mp4",
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "8000",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+    );
+    assert!(audio.len() > 8000 && audio.iter().all(|&b| b == 0));
+
+    // No visual action in the exact opening interval is a real empty result.
+    let mut still = p.clone();
+    still["startMs"] = json!(0);
+    still["endMs"] = json!(1750);
+    f.packet(&still);
+    let empty = rank_cli(
+        &f,
+        "private-fixture-source.mp4",
+        "empty.json",
+        "1750",
+        &ffmpeg,
+        &ffprobe,
+    );
+    assert!(
+        empty.status.success(),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+    let empty: Value = serde_json::from_slice(&empty.stdout).unwrap();
+    assert_eq!(empty["status"], "no-sustained-activity");
+    assert_eq!(empty["candidateCount"], 0);
+
+    p["sourceAssetSha256"] = json!("d".repeat(64));
+    p["rights"]["sourceAssetSha256"] = p["sourceAssetSha256"].clone();
+    f.packet(&p);
+    denied(
+        rank_cli(
+            &f,
+            "private-fixture-source.mp4",
+            "wrong-source.json",
+            "1750",
+            &ffmpeg,
+            &ffprobe,
+        ),
+        "source digest differs",
+    );
+    assert!(!f.path("wrong-source.json").exists());
+    denied(
+        rank_cli(
+            &f,
+            "private-fixture-source.mp4",
+            "highlights.json",
+            "1750",
+            &ffmpeg,
+            &ffprobe,
+        ),
+        "destination must be a new candidate JSON",
+    );
+    assert_eq!(fs::read(f.path("highlights.json")).unwrap(), bytes);
+    assert_eq!(
+        fs::read(f.path("private-fixture-source.mp4")).unwrap(),
+        media
+    );
+    f.assert_no_stage();
+}
