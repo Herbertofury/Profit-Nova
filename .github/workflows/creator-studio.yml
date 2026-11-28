@@ -19,6 +19,15 @@ jobs:
           persist-credentials: false
       - name: Exercise the portable CLI and format fixtures
         run: cargo test --locked
+      - name: Exercise offline media rendering with distribution FFmpeg
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends ffmpeg
+          /usr/bin/ffmpeg -version
+          PROFIT_NOVA_FFMPEG=/usr/bin/ffmpeg PROFIT_NOVA_FFPROBE=/usr/bin/ffprobe \
+            cargo test --locked --test clip_render -- --nocapture
       - name: Round trip the original example from the public CLI
         shell: bash
         run: |

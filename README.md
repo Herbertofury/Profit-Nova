@@ -6,7 +6,7 @@ A local-first operations workspace for turning research into real, reviewable wo
 
 ## Creator Studio CLI
 
-The local CLI produces an editable shot list, draft WebVTT captions, a printable HTML handout and its Typst source, plus a SHA-256 verification manifest. It does not record, render video, publish or connect to accounts.
+The local CLI produces an editable shot list, draft WebVTT captions, a printable HTML handout and its Typst source, plus a SHA-256 verification manifest. It does not record, publish or connect to accounts. A separate offline command cuts an existing, rights-reviewed local MP4 into a verified vertical draft using explicitly selected FFmpeg tools.
 
 ```sh
 cargo run --locked -- plan examples/backup-restore-spot-check.json
@@ -15,7 +15,7 @@ cargo run --locked -- verify out
 ```
 
 Use a new output directory. To generate a PDF directly, add `--typst /absolute/path/to/typst` to the bundle command using a trusted local Typst executable. Keep the JSON brief and output in your own workspace.
-[Full CLI reference and output format](wiki/Creator-Studio-CLI.md).
+[Full CLI reference, including offline vertical clip rendering](wiki/Creator-Studio-CLI.md).
 
 ## What we are building
 

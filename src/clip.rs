@@ -1,0 +1,585 @@
+//! Offline, file-based full-frame contain adapter. Tools and inputs are explicitly selected.
+use crate::{Result, campaign, checked, fail, read_limited, reparse};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::OsStr,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const MAX_PACKET: u64 = 16 * 1024;
+const MAX_SOURCE: u64 = 1024 * 1024 * 1024;
+const MAX_OUTPUT: u64 = 80 * 1024 * 1024;
+const MAX_SOURCE_MS: u64 = 8 * 60 * 60 * 1_000;
+const MAX_CLIP_MS: u64 = 60_000;
+const MIN_CLIP_MS: u64 = 1_000;
+const PROBE_LIMIT: u64 = 8 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+const RENDER_TIMEOUT: Duration = Duration::from_secs(180);
+const WIDTH: u32 = 1080;
+const HEIGHT: u32 = 1920;
+const SOURCE_PIXELS: u64 = 8_294_400;
+static NEXT_STAGE: AtomicU32 = AtomicU32::new(0);
+
+// FFmpeg's MOV demuxer also reads MP4. No URL is ever forwarded from the CLI,
+// and external MOV track references are disabled even for local files.
+const LOCAL_MP4: &[&str] = &[
+    "-max_alloc",
+    "268435456",
+    "-protocol_whitelist",
+    "file",
+    "-f",
+    "mov",
+    "-enable_drefs",
+    "0",
+    "-use_absolute_path",
+    "0",
+    "-max_streams",
+    "4",
+];
+const CONTAIN: &str = "scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Rights {
+    evidence_id: String,
+    campaign_id: String,
+    source_asset_sha256: String,
+    destination: campaign::Destination,
+    local_render_allowed: bool,
+    monetization_allowed: bool,
+    valid_from_unix: u64,
+    reviewed_at_unix: u64,
+    expires_at_unix: u64,
+    approved_start_ms: u64,
+    approved_end_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Packet {
+    schema_version: u8,
+    campaign_id: String,
+    source_asset_sha256: String,
+    destination: campaign::Destination,
+    start_ms: u64,
+    end_ms: u64,
+    rights: Rights,
+}
+
+impl Packet {
+    fn approved_duration(&self, now: u64) -> Result<u64> {
+        let duration = self
+            .end_ms
+            .checked_sub(self.start_ms)
+            .filter(|d| (MIN_CLIP_MS..=MAX_CLIP_MS).contains(d) && self.end_ms <= MAX_SOURCE_MS)
+            .ok_or("clip interval must be 1 to 60 seconds inside the source limit")?;
+        if self.schema_version != 1
+            || !campaign::id(&self.campaign_id)
+            || !self.destination.valid()
+            || !campaign::digest(&self.source_asset_sha256)
+            || !campaign::id(&self.rights.evidence_id)
+        {
+            return fail("invalid render packet schema or identifiers");
+        }
+        if self.campaign_id != self.rights.campaign_id
+            || self.destination != self.rights.destination
+            || self.source_asset_sha256 != self.rights.source_asset_sha256
+            || !self.rights.local_render_allowed
+            || !self.rights.monetization_allowed
+            || self.start_ms < self.rights.approved_start_ms
+            || self.end_ms > self.rights.approved_end_ms
+            || self.rights.approved_end_ms > MAX_SOURCE_MS
+        {
+            return fail(
+                "local rights do not cover this campaign, source, destination, and clip interval",
+            );
+        }
+        let rights = &self.rights;
+        if rights.valid_from_unix == 0
+            || !(rights.valid_from_unix..=now).contains(&rights.reviewed_at_unix)
+            || now >= rights.expires_at_unix
+        {
+            return fail("rights review is future-dated, not yet valid, or expired");
+        }
+        Ok(duration)
+    }
+}
+
+#[derive(Deserialize)]
+struct Probe {
+    streams: Vec<Stream>,
+    format: MediaFormat,
+}
+#[derive(Deserialize)]
+struct Stream {
+    codec_name: Option<String>,
+    codec_type: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    sample_aspect_ratio: Option<String>,
+    avg_frame_rate: Option<String>,
+    duration: Option<String>,
+    disposition: Option<Disposition>,
+}
+#[derive(Deserialize)]
+struct Disposition {
+    attached_pic: u8,
+}
+#[derive(Deserialize)]
+struct MediaFormat {
+    duration: String,
+    start_time: Option<String>,
+}
+
+impl Probe {
+    fn av(&self) -> Result<(&Stream, &Stream)> {
+        if let [first, second] = self.streams.as_slice() {
+            let (v, a) = if first.codec_type.as_deref() == Some("video") {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            if v.codec_type.as_deref() == Some("video")
+                && v.codec_name.as_deref() == Some("h264")
+                && v.disposition.as_ref().is_some_and(|d| d.attached_pic == 0)
+                && a.codec_type.as_deref() == Some("audio")
+                && a.codec_name.as_deref() == Some("aac")
+            {
+                return Ok((v, a));
+            }
+        }
+        fail("expected exactly one H.264 video and one AAC audio stream")
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    schema_version: u8,
+    status: &'static str,
+    review_basis: &'static str,
+    width: u32,
+    height: u32,
+    duration_ms: u64,
+    bytes: u64,
+    clip_revision_sha256: String,
+    provider_contacted: bool,
+    published: bool,
+    payout_verified: bool,
+}
+
+fn local_path(path: &Path) -> Result<PathBuf> {
+    // Classify URL-shaped input before path components can reinterpret the colon
+    // as a Windows alternate data stream. A single-letter drive is not a scheme.
+    if path
+        .to_str()
+        .and_then(|raw| raw.split_once("://"))
+        .is_some_and(|(scheme, _)| {
+            scheme.len() > 1
+                && scheme.as_bytes()[0].is_ascii_alphabetic()
+                && scheme
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        })
+    {
+        return fail("media URLs are not accepted; use a local path");
+    }
+    #[cfg(windows)]
+    if !path.is_absolute() && path.has_root() {
+        return fail("only fully qualified drive paths or workspace-relative paths are accepted");
+    }
+    #[cfg(windows)]
+    for part in path.components() {
+        use std::path::{Component, Prefix};
+        match part {
+            Component::Prefix(p)
+                if !path.is_absolute()
+                    || !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) =>
+            {
+                return fail("only local Windows drive paths are accepted");
+            }
+            Component::Normal(p) if p.to_string_lossy().contains(':') => {
+                return fail("alternate data streams are not accepted");
+            }
+            _ => {}
+        }
+    }
+    checked(path).map_err(|_| "path must exist locally without traversal or links".into())
+}
+
+fn mp4_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
+}
+
+fn verify_tool(path: &Path, name: &str, name_exe: &str) -> Result<PathBuf> {
+    let path = local_path(path)?;
+    let leaf = path.file_name().and_then(OsStr::to_str);
+    if !path.is_file() || !matches!(leaf, Some(n) if n == name || n == name_exe) {
+        return fail("select a trusted local FFmpeg or FFprobe executable explicitly");
+    }
+    Ok(path)
+}
+
+struct Stage(PathBuf);
+impl Stage {
+    fn create(parent: &Path) -> Result<Self> {
+        for _ in 0..64 {
+            let n = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(".profit-nova-clip-{}-{n}", std::process::id()));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return fail("cannot create a private sibling work directory"),
+            }
+        }
+        fail("cannot reserve a new sibling work directory")
+    }
+}
+impl Drop for Stage {
+    fn drop(&mut self) {
+        // Never recursive-clean user paths or follow arbitrary child filenames.
+        for name in ["source.mp4", "clip.mp4"] {
+            let _ = fs::remove_file(self.0.join(name));
+        }
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+fn checked_file(path: &Path, limit: u64) -> Result<File> {
+    let m = fs::symlink_metadata(path).map_err(|_| "cannot open selected media file")?;
+    if !m.is_file() || reparse(&m) || m.len() == 0 || m.len() > limit {
+        return fail("media must be a nonempty regular file within the byte limit");
+    }
+    let f = File::open(path).map_err(|_| "cannot read selected media file")?;
+    if !f.metadata()?.is_file() {
+        return fail("media must be a regular file");
+    }
+    Ok(f)
+}
+
+fn digest_copy(input: File, mut output: impl Write, limit: u64) -> Result<(u64, String)> {
+    let mut input = input.take(limit + 1);
+    let mut hash = Sha256::new();
+    let mut total = 0;
+    let mut buf = vec![0_u8; 128 * 1024];
+    loop {
+        let n = input.read(&mut buf).map_err(|_| "media read failed")?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > limit {
+            return fail("media exceeds the byte limit");
+        }
+        hash.update(&buf[..n]);
+        output
+            .write_all(&buf[..n])
+            .map_err(|_| "work file write failed")?;
+    }
+    if total == 0 {
+        return fail("media is empty");
+    }
+    Ok((total, format!("{:x}", hash.finalize())))
+}
+
+fn tool(path: &Path, work: &Path) -> Command {
+    let mut cmd = Command::new(path);
+    cmd.current_dir(work)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
+    }
+    cmd
+}
+
+fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return fail("media tool exceeded its time limit or could not be monitored");
+            }
+        }
+    }
+}
+
+fn probe(path: &Path, work: &Path, leaf: &str) -> Result<Probe> {
+    let mut child = tool(path, work)
+        .args(["-v", "error"])
+        .args(LOCAL_MP4)
+        .args(["-show_entries", "format=duration,start_time:stream=codec_name,codec_type,width,height,sample_aspect_ratio,avg_frame_rate,duration:stream_disposition=attached_pic", "-of", "json", "-i", leaf])
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|_| "trusted FFprobe could not start")?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let bytes = thread::scope(|scope| -> Result<Vec<u8>> {
+        let reader = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            stdout
+                .take(PROBE_LIMIT + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        });
+        let status = wait(&mut child, PROBE_TIMEOUT)?;
+        let bytes = reader.join().map_err(|_| "media probe reader failed")??;
+        if !status.success() || bytes.len() as u64 > PROBE_LIMIT {
+            return fail("media probe failed or exceeded its output limit");
+        }
+        Ok(bytes)
+    })?;
+    serde_json::from_slice(&bytes).map_err(|_| "invalid media probe result".into())
+}
+
+fn epoch_now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "invalid system clock")?
+        .as_secs())
+}
+
+fn seconds(value: u64) -> String {
+    format!("{}.{:03}", value / 1000, value % 1000)
+}
+
+fn millis(value: &str) -> Result<u64> {
+    let (whole, frac) = value.split_once('.').unwrap_or((value, ""));
+    if whole.is_empty()
+        || !whole
+            .bytes()
+            .chain(frac.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return fail("invalid timestamp in media");
+    }
+    let mut padded = frac.bytes().map(|b| u64::from(b - b'0')).chain([0; 3]);
+    let fraction =
+        padded.next().unwrap() * 100 + padded.next().unwrap() * 10 + padded.next().unwrap();
+    whole
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(1000))
+        .and_then(|n| n.checked_add(fraction))
+        .ok_or_else(|| "media timestamp exceeds limits".into())
+}
+
+fn source_compatible(media: &Probe, end: u64) -> Result<()> {
+    let (video, audio) = media.av()?;
+    let (w, h) = (video.width.unwrap_or(0), video.height.unwrap_or(0));
+    let timing_ok = [
+        Some(media.format.duration.as_str()),
+        video.duration.as_deref(),
+        audio.duration.as_deref(),
+    ]
+    .into_iter()
+    .all(|s| {
+        s.and_then(|value| millis(value).ok())
+            .is_some_and(|n| n >= end && n <= MAX_SOURCE_MS)
+    });
+    let fps_ok = video
+        .avg_frame_rate
+        .as_deref()
+        .and_then(|s| s.split_once('/'))
+        .and_then(|(n, d)| Some((n.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))
+        .is_some_and(|(n, d)| n > 0 && d > 0 && u64::from(n) <= u64::from(d) * 120);
+    if !(16..=3840).contains(&w)
+        || !(16..=3840).contains(&h)
+        || u64::from(w) * u64::from(h) > SOURCE_PIXELS
+        || !matches!(video.sample_aspect_ratio.as_deref(), Some("1:1") | None)
+        || media.format.start_time.as_deref().map(millis).transpose()? != Some(0)
+        || !timing_ok
+        || !fps_ok
+    {
+        return fail(
+            "source size, timing, frame rate, or pixel shape is outside the supported MP4 profile",
+        );
+    }
+    Ok(())
+}
+
+fn render(path: &Path, work: &Path, start: u64, duration: u64) -> Result<()> {
+    let mut child = tool(path, work)
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-xerror",
+            "-n",
+            "-filter_threads",
+            "2",
+        ])
+        .args(LOCAL_MP4)
+        .args([
+            "-ss",
+            &seconds(start),
+            "-threads",
+            "2",
+            "-max_pixels",
+            "8294400",
+            "-i",
+            "source.mp4",
+            "-t",
+            &seconds(duration),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-map_metadata",
+            "-1",
+            "-map_metadata:s",
+            "-1",
+            "-map_chapters",
+            "-1",
+            "-vf",
+            CONTAIN,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "21",
+            "-maxrate",
+            "8M",
+            "-bufsize",
+            "16M",
+            "-pix_fmt",
+            "yuv420p",
+            "-threads",
+            "2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-movflags",
+            "+faststart",
+            "-fs",
+            &MAX_OUTPUT.to_string(),
+            "-f",
+            "mp4",
+            "clip.mp4",
+        ])
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|_| "trusted FFmpeg could not start")?;
+    if !wait(&mut child, RENDER_TIMEOUT)?.success() {
+        return fail("FFmpeg failed to render the supported local MP4");
+    }
+    Ok(())
+}
+
+pub fn run(
+    packet_file: &Path,
+    source: &Path,
+    output: &Path,
+    ffmpeg: &Path,
+    ffprobe: &Path,
+) -> Result<Receipt> {
+    let packet_data = read_limited(&local_path(packet_file)?, MAX_PACKET)
+        .map_err(|_| "render packet must be a bounded local regular file")?;
+    let packet: Packet =
+        serde_json::from_slice(&packet_data).map_err(|_| "invalid render packet JSON or schema")?;
+    let duration = packet.approved_duration(epoch_now()?)?;
+
+    if !mp4_path(source) || !mp4_path(output) {
+        return fail("source and destination must be local .mp4 files");
+    }
+    let source = local_path(source)?;
+    let output_name = output
+        .file_name()
+        .ok_or("output needs a fresh MP4 filename")?;
+    if output_name.to_string_lossy().contains(':') {
+        return fail("invalid output filename");
+    }
+    let parent = local_path(
+        output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")),
+    )?;
+    let output = parent.join(output_name);
+    if !parent.is_dir()
+        || !matches!(fs::symlink_metadata(&output), Err(ref e) if e.kind() == io::ErrorKind::NotFound)
+    {
+        return fail("destination must be a new MP4 in an existing local directory");
+    }
+    let source = checked_file(&source, MAX_SOURCE)?;
+    let ffmpeg = verify_tool(ffmpeg, "ffmpeg", "ffmpeg.exe")?;
+    let ffprobe = verify_tool(ffprobe, "ffprobe", "ffprobe.exe")?;
+    let stage = Stage::create(&parent)?;
+    let mut input = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stage.0.join("source.mp4"))?;
+    let (_, hash) = digest_copy(source, &mut input, MAX_SOURCE)?;
+    drop(input);
+    if hash != packet.source_asset_sha256 {
+        return fail("source digest differs from the reviewed asset");
+    }
+    source_compatible(&probe(&ffprobe, &stage.0, "source.mp4")?, packet.end_ms)?;
+    render(&ffmpeg, &stage.0, packet.start_ms, duration)?;
+    let rendered = stage.0.join("clip.mp4");
+    let clip = checked_file(&rendered, MAX_OUTPUT)?;
+    let media = probe(&ffprobe, &stage.0, "clip.mp4")?;
+    let (v, a) = media.av()?;
+    let actual = millis(&media.format.duration)?;
+    if v.width != Some(WIDTH)
+        || v.height != Some(HEIGHT)
+        || v.sample_aspect_ratio.as_deref() != Some("1:1")
+        || v.avg_frame_rate.as_deref() != Some("30/1")
+        || media.format.start_time.as_deref().map(millis).transpose()? != Some(0)
+        || [
+            Some(actual),
+            v.duration.as_deref().and_then(|s| millis(s).ok()),
+            a.duration.as_deref().and_then(|s| millis(s).ok()),
+        ]
+        .into_iter()
+        .any(|t| t.is_none_or(|ms| ms.abs_diff(duration) > 50))
+    {
+        return fail("rendered media failed geometry, frame rate, or duration verification");
+    }
+    let (bytes, clip_revision_sha256) = digest_copy(clip, io::sink(), MAX_OUTPUT)?;
+    OpenOptions::new().write(true).open(&rendered)?.sync_all()?;
+    packet.approved_duration(epoch_now()?)?;
+    // Same-parent hard link publishes a complete file in one create-only step.
+    // On filesystems without hard links, fail closed instead of racing with rename.
+    fs::hard_link(rendered, output).map_err(|_| "could not publish a new MP4 atomically; destination exists or its filesystem does not support local hard links")?;
+    Ok(Receipt {
+        schema_version: 1,
+        status: "rendered-local-draft",
+        review_basis: "local-attestations-not-provider-verified",
+        width: WIDTH,
+        height: HEIGHT,
+        duration_ms: actual,
+        bytes,
+        clip_revision_sha256,
+        provider_contacted: false,
+        published: false,
+        payout_verified: false,
+    })
+}

@@ -4,9 +4,15 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Destination {
+pub(super) struct Destination {
     platform: Platform,
     account_id: String,
+}
+
+impl Destination {
+    pub(super) fn valid(&self) -> bool {
+        id(&self.account_id)
+    }
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -103,7 +109,7 @@ pub struct Review {
     payout_verified: bool,
 }
 
-fn id(value: &str) -> bool {
+pub(super) fn id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
@@ -111,7 +117,7 @@ fn id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
 
-fn digest(value: &str) -> bool {
+pub(super) fn digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
