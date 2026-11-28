@@ -235,6 +235,199 @@ fn refuses_linked_directory_as_output_parent() {
     assert_eq!(fs::read_dir(f.path("actual")).unwrap().count(), 0);
 }
 
+fn caption_cli(f: &Fixture, output: &str, approved: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_profit-nova"))
+        .current_dir(&f.0)
+        .args([
+            "export-captions",
+            "rights.json",
+            "render.json",
+            "draft.mp4",
+            "transcript.json",
+            output,
+            "--approved-transcript-sha256",
+            approved,
+        ])
+        .output()
+        .unwrap()
+}
+
+fn put_transcript(f: &Fixture, data: &Value) -> String {
+    let bytes = serde_json::to_vec(&data).unwrap();
+    fs::write(f.path("transcript.json"), &bytes).unwrap();
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn exercise_captions(f: &Fixture, render: &Value, source_sha: &str, ffprobe: &Path) {
+    let original_receipt = serde_json::to_vec(render).unwrap();
+    fs::write(f.path("render.json"), &original_receipt).unwrap();
+    let duration = render["captionDurationMs"].as_u64().unwrap();
+    let transcript = json!({
+        "schemaVersion": 1,
+        "clipRevisionSha256": render["clipRevisionSha256"],
+        "clipScopeSha256": render["clipScopeSha256"],
+        "cues": [
+            {"startMs": 1900, "endMs": 2000, "text":"440 Hz before the clip"},
+            {"startMs": 2000, "endMs": 2250, "text":"880 Hz before the clip"},
+            {"startMs": 2250, "endMs": 2500, "text":"880 Hz & <music> --> 'start'"},
+            {"startMs": 2500, "endMs": 3250, "text":"First phrase holds its words Second phrase also holds its words"},
+            {"startMs": 3450, "endMs": 2250 + duration + 20, "text":"880 Hz to the end","boundaryTextReviewed":true},
+            {"startMs": 3880, "endMs": 3990, "text":"After the clip"}
+        ]
+    });
+    let approved = put_transcript(f, &transcript);
+    denied(
+        caption_cli(f, "captions.vtt", &"a".repeat(64)),
+        "bytes differ from the approved SHA-256",
+    );
+    let mut p = packet(source_sha);
+    p["startMs"] = json!(2251);
+    p["endMs"] = json!(3751);
+    f.packet(&p);
+    denied(
+        caption_cli(f, "captions.vtt", &approved),
+        "render receipt does not match",
+    );
+    p = packet(source_sha);
+    p["destination"]["accountId"] = json!("private-fixture-alternate");
+    p["rights"]["destination"]["accountId"] = p["destination"]["accountId"].clone();
+    f.packet(&p);
+    denied(
+        caption_cli(f, "captions.vtt", &approved),
+        "render receipt does not match",
+    );
+    f.packet(&packet(source_sha));
+
+    let mut p = transcript.clone();
+    p["clipRevisionSha256"] = json!("b".repeat(64));
+    denied(
+        caption_cli(f, "captions.vtt", &put_transcript(f, &p)),
+        "not reviewed for this exact clip",
+    );
+    p = transcript.clone();
+    p["cues"][4]["boundaryTextReviewed"] = json!(false);
+    denied(
+        caption_cli(f, "captions.vtt", &put_transcript(f, &p)),
+        "cue 5 crosses a clip boundary",
+    );
+    p = transcript.clone();
+    p["cues"][3]["startMs"] = json!(2499);
+    denied(
+        caption_cli(f, "captions.vtt", &put_transcript(f, &p)),
+        "cue 4 overlaps or precedes cue 3",
+    );
+    p = transcript.clone();
+    p["cues"][2]["text"] = json!("hidden\u{200b}char");
+    denied(
+        caption_cli(f, "captions.vtt", &put_transcript(f, &p)),
+        "hidden/control characters",
+    );
+    p = transcript.clone();
+    p["cues"][2]["text"] = json!("a".repeat(43));
+    denied(
+        caption_cli(f, "captions.vtt", &put_transcript(f, &p)),
+        "will not fit two 42-character lines",
+    );
+    p = transcript.clone();
+    p["cues"] = json!([{"startMs": 1900, "endMs": 2250, "text":"fully outside"}]);
+    denied(
+        caption_cli(f, "captions.vtt", &put_transcript(f, &p)),
+        "no reviewed transcript cues land",
+    );
+    p = transcript.clone();
+    p["cues"] = json!(vec![p["cues"][0].clone(); 2049]);
+    denied(
+        caption_cli(f, "captions.vtt", &put_transcript(f, &p)),
+        "1 to 2048 reviewed cues",
+    );
+    p = transcript.clone();
+    p["cues"][1]["endMs"] = json!(2300);
+    p["cues"][1]["boundaryTextReviewed"] = json!(true);
+    p["cues"][2]["startMs"] = json!(2300);
+    let clipped_head = caption_cli(f, "head.vtt", &put_transcript(f, &p));
+    assert!(clipped_head.status.success());
+    assert!(
+        fs::read_to_string(f.path("head.vtt"))
+            .unwrap()
+            .contains("00:00:00.000 --> 00:00:00.050")
+    );
+    assert!(!f.path("captions.vtt").exists());
+
+    let original_video = fs::read(f.path("draft.mp4")).unwrap();
+    let mut changed_video = original_video.clone();
+    changed_video[0] ^= 1;
+    fs::write(f.path("draft.mp4"), changed_video).unwrap();
+    put_transcript(f, &transcript);
+    denied(
+        caption_cli(f, "captions.vtt", &approved),
+        "clip bytes differ from the receipt",
+    );
+    assert!(!f.path("captions.vtt").exists());
+    fs::write(f.path("draft.mp4"), &original_video).unwrap();
+
+    let outcome = caption_cli(f, "captions.vtt", &approved);
+    assert!(
+        outcome.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+    assert!(outcome.stderr.is_empty());
+    let vtt = fs::read_to_string(f.path("captions.vtt")).unwrap();
+    let expected_tail = format!("00:00:01.{:03}", duration - 1_000);
+    assert_eq!(
+        vtt,
+        format!(
+            "WEBVTT\n\nNOTE clip-revision-sha256 {}\nclip-scope-sha256 {}\n\n1\n00:00:00.000 --> 00:00:00.250\n880 Hz &amp; &lt;music&gt; --&gt; 'start'\n\n2\n00:00:00.250 --> 00:00:01.000\nFirst phrase holds its words\nSecond phrase also holds its words\n\n3\n00:00:01.200 --> {expected_tail}\n880 Hz to the end\n\n",
+            render["clipRevisionSha256"].as_str().unwrap(),
+            render["clipScopeSha256"].as_str().unwrap(),
+        )
+    );
+    let decoded = ffmpeg_output(
+        ffprobe,
+        f,
+        &[
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=pts,duration",
+            "-of",
+            "json",
+            "captions.vtt",
+        ],
+    );
+    let parsed: Value = serde_json::from_slice(&decoded).unwrap();
+    let timings: Vec<_> = parsed["packets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["pts"].as_u64().unwrap(), p["duration"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(timings, [(0, 250), (250, 750), (1200, duration - 1200)]);
+    let report: Value = serde_json::from_slice(&outcome.stdout).unwrap();
+    assert_eq!(
+        report,
+        json!({
+            "schemaVersion": 1,
+            "status": "caption-sidecar-local-draft",
+            "cueCount": 3,
+            "clipRevisionSha256": render["clipRevisionSha256"],
+            "clipScopeSha256": render["clipScopeSha256"],
+            "transcriptSha256": approved,
+            "captionsSha256": format!("{:x}", Sha256::digest(vtt.as_bytes())),
+            "providerContacted": false,
+            "published": false
+        })
+    );
+    denied(
+        caption_cli(f, "captions.vtt", &approved),
+        "destination must be a new WebVTT",
+    );
+    assert_eq!(fs::read_to_string(f.path("captions.vtt")).unwrap(), vtt);
+    assert_eq!(fs::read(f.path("render.json")).unwrap(), original_receipt);
+    assert_eq!(fs::read(f.path("draft.mp4")).unwrap(), original_video);
+    f.assert_no_stage();
+}
+
 fn ffmpeg_output(exe: &Path, f: &Fixture, args: &[&str]) -> Vec<u8> {
     let result = Command::new(exe)
         .current_dir(&f.0)
@@ -338,12 +531,22 @@ fn renders_actual_vertical_clip_with_correct_content_audio_timing_and_privacy() 
             .any(|w| w == PRIVATE.as_bytes())
     );
     let receipt: Value = serde_json::from_str(&log).unwrap();
+    let scope = receipt["clipScopeSha256"].as_str().unwrap();
+    assert_eq!(scope.len(), 64);
+    assert!(
+        scope
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    let caption_duration = receipt["captionDurationMs"].as_u64().unwrap();
+    assert!((1450..=1500).contains(&caption_duration));
     assert_eq!(
         receipt,
         json!({
             "schemaVersion":1, "status":"rendered-local-draft",
             "reviewBasis":"local-attestations-not-provider-verified",
             "width":1080, "height":1920, "durationMs":1500,
+            "captionDurationMs":caption_duration, "clipScopeSha256":scope,
             "bytes":bytes.len(), "clipRevisionSha256":revision,
             "providerContacted":false, "published":false, "payoutVerified":false
         })
@@ -411,6 +614,7 @@ fn renders_actual_vertical_clip_with_correct_content_audio_timing_and_privacy() 
         .filter(|pair| pair[0] < 0 && pair[1] >= 0)
         .count();
     assert!((170..=182).contains(&crossings), "{crossings}");
+    exercise_captions(&f, &receipt, &source_sha, &ffprobe);
     denied(
         cli(&f, "source with spaces.mp4", "draft.mp4", &ffmpeg, &ffprobe),
         "destination must be a new",
