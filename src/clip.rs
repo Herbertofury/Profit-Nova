@@ -45,7 +45,7 @@ const LOCAL_MP4: &[&str] = &[
 ];
 const CONTAIN: &str = "scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30";
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Rights {
     evidence_id: String,
@@ -61,7 +61,7 @@ struct Rights {
     approved_end_ms: u64,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Packet {
     schema_version: u8,
@@ -327,6 +327,7 @@ impl Drop for Stage {
             "handoff.json",
             "candidates.json",
             "batch.json",
+            "render-receipt.json",
         ] {
             let _ = fs::remove_file(self.0.join(name));
         }
@@ -747,6 +748,7 @@ pub(super) enum Export {
     Handoff,
     Candidates,
     Batch,
+    RenderReceipt,
 }
 pub(super) fn write_export(
     packet: &Packet,
@@ -759,6 +761,7 @@ pub(super) fn write_export(
         Export::Handoff => ("json", "handoff JSON", "handoff.json"),
         Export::Candidates => ("json", "candidate JSON", "candidates.json"),
         Export::Batch => ("json", "batch JSON", "batch.json"),
+        Export::RenderReceipt => ("json", "render receipt JSON", "render-receipt.json"),
     };
     let (parent, output) = fresh_path(output, extension, label)?;
     let stage = Stage::create(&parent)?;
@@ -775,7 +778,16 @@ pub fn run(
     ffmpeg: &Path,
     ffprobe: &Path,
 ) -> Result<Receipt> {
-    let packet = load_packet(packet_file)?;
+    run_packet(&load_packet(packet_file)?, source, output, ffmpeg, ffprobe)
+}
+
+pub(super) fn run_packet(
+    packet: &Packet,
+    source: &Path,
+    output: &Path,
+    ffmpeg: &Path,
+    ffprobe: &Path,
+) -> Result<Receipt> {
     let duration = packet.approved_duration(epoch_now()?)?;
 
     if !mp4_path(source) || !mp4_path(output) {
@@ -787,7 +799,7 @@ pub fn run(
     let ffmpeg = verify_tool(ffmpeg, "ffmpeg", "ffmpeg.exe")?;
     let ffprobe = verify_tool(ffprobe, "ffprobe", "ffprobe.exe")?;
     let stage = Stage::create(&parent)?;
-    stage_reviewed_source(&packet, source, &stage, &ffprobe)?;
+    stage_reviewed_source(packet, source, &stage, &ffprobe)?;
     render(&ffmpeg, &stage.0, packet.start_ms, duration)?;
     let rendered = stage.0.join("clip.mp4");
     let clip = checked_file(&rendered, MAX_OUTPUT)?;
