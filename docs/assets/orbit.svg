@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 528 360" role="img" aria-labelledby="title">
+<title id="title">Two orbital paths intersect a violet world and a lime star</title>
+<defs>
+  <radialGradient id="room"><stop stop-color="#31243b"/><stop offset="1" stop-color="#101017"/></radialGradient>
+  <radialGradient id="sphere" cx=".33" cy=".21" r=".79"><stop stop-color="#d6b1fd"/><stop offset=".4" stop-color="#775092"/><stop offset=".77" stop-color="#291e36"/><stop offset="1" stop-color="#100f18"/></radialGradient>
+  <pattern id="grid" width="26" height="26" patternUnits="userSpaceOnUse"><path d="M26 0H0V26" fill="none" stroke="#b4a0d8" stroke-opacity=".14"/></pattern>
+  <pattern id="grain" width="4" height="4" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".65" fill="#f6ebff" opacity=".22"/><circle cx="3" cy="3" r=".45" fill="#100816" opacity=".52"/></pattern>
+  <clipPath id="world"><circle cx="313" cy="173" r="105"/></clipPath>
+  <linearGradient id="shine" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#e3c6fb"/><stop offset=".62" stop-color="#78658f"/><stop offset="1" stop-color="#28192e"/></linearGradient>
+</defs>
+<rect width="528" height="360" rx="20" fill="url(#room)"/>
+<rect width="528" height="360" rx="20" fill="url(#grid)"/>
+<path d="M31 26H75M31 26V52M498 26H454M498 26V52M31 334H75M31 334V308M498 334H454M498 334V308" stroke="#e3c6fb" stroke-opacity=".4" fill="none"/>
+<g fill="#b9a7cb"><circle cx="100" cy="110" r="1.6"/><circle cx="175" cy="68" r="1.4"/><circle cx="437" cy="54" r="1"/><circle cx="471" cy="205" r="1.6"/><circle cx="188" cy="277" r="1.6"/><circle cx="394" cy="314" r="1.4"/><circle cx="148" cy="210" r="1"/><circle cx="83" cy="278" r="1.4"/></g>
+<g fill="none" stroke="#bda5d0" stroke-opacity=".36" stroke-dasharray="2 6"><circle cx="313" cy="173" r="128"/><circle cx="313" cy="173" r="145"/><path d="M313 27V322M160 173H467"/></g>
+<ellipse cx="309" cy="176" rx="207" ry="68" transform="rotate(-24 309 176)" fill="none" stroke="#c5aee0" stroke-opacity=".49"/>
+<circle cx="313" cy="173" r="106" fill="url(#sphere)" stroke="url(#shine)" stroke-width="2"/>
+<g clip-path="url(#world)" stroke="#e4beff" stroke-opacity=".24" fill="none">
+  <path d="M194 123c45 21 126-12 235-15m-231 34c52 18 134-15 232-17m-222 34c68 8 149-20 227-16m-222 30c51 4 140-20 214-12m-209 33c60 7 135-19 205-15m-185 39c50 6 114-20 170-19m-147 36c41 2 93-17 137-18m-117 37c39-3 78-20 107-22"/>
+  <path d="M208 159c67 0 130-20 207-17m-194 60c50-1 128-32 191-19" stroke-opacity=".65"/>
+</g>
+<circle cx="313" cy="173" r="105" fill="url(#grain)"/>
+<path d="M115 207c-12 14-15 28-7 35 29 35 131 11 231-33 86-38 155-81 165-114" fill="none" stroke="#e0c7f9" stroke-width="1.1" stroke-opacity=".8"/>
+<path d="M115 207c-12 14-15 28-7 35 29 35 131 11 231-33" fill="none" stroke="#d5f781" stroke-width="1.1"/>
+<circle cx="159" cy="255" r="3.5" fill="#d5f781"/>
+<circle cx="159" cy="255" r="9" fill="none" stroke="#d5f781" stroke-opacity=".5"/>
+<path d="M154 257l-30 13H67" fill="none" stroke="#d5f781" stroke-opacity=".62"/>
+<path d="M113 77v46M90 100h46M97 84l32 32M129 84l-32 32" stroke="#e1ff96" stroke-width="1.1"/>
+<path d="M113 84l3 13 13 3-13 3-3 13-3-13-13-3 13-3z" fill="#e1ff96"/>
+<g fill="none" stroke="#e8d1fd" stroke-opacity=".7"><path d="M445 244h13m-6.5-6.5v13M221 293h9m-4.5-4.5v9M443 105h10m-5-5v10"/></g>
+</svg>
