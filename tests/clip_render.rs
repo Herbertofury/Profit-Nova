@@ -145,16 +145,6 @@ fn fails_closed_before_tool_launch_for_unreviewed_slice_and_wrong_bytes() {
         "clip interval",
     );
     f.packet(&baseline);
-    denied(
-        cli(
-            &f,
-            "https://example.invalid/movie.mp4",
-            "new.mp4",
-            &dummy,
-            &dummy,
-        ),
-        "path",
-    );
     fs::write(f.path("source.mp4"), "wrong input").unwrap();
     #[cfg(windows)]
     let (ffmpeg, ffprobe) = (f.path("ffmpeg.exe"), f.path("ffprobe.exe"));
@@ -173,6 +163,52 @@ fn fails_closed_before_tool_launch_for_unreviewed_slice_and_wrong_bytes() {
         "destination must be a new",
     );
     assert_eq!(fs::read(f.path("existing.mp4")).unwrap(), b"keep me");
+    f.assert_no_stage();
+}
+
+fn denied_exact(output: Output, expected: &str) {
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap().trim_end(),
+        format!("profit-nova: {expected}")
+    );
+}
+
+#[test]
+fn refuses_urls_before_local_path_resolution() {
+    let f = Fixture::new("url");
+    f.packet(&packet(&"a".repeat(64)));
+    let dummy = f.path("must-not-start");
+    for source in [
+        "https://example.invalid/private-fixture.mp4",
+        "file:///private-fixture.mp4",
+    ] {
+        denied_exact(
+            cli(&f, source, "new.mp4", &dummy, &dummy),
+            "media URLs are not accepted; use a local path",
+        );
+    }
+    assert!(!f.path("new.mp4").exists());
+    f.assert_no_stage();
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_actual_ntfs_alternate_data_stream() {
+    let f = Fixture::new("ads");
+    const ADS: &str = "source.mp4:private-fixture.mp4";
+    fs::write(f.path("source.mp4"), b"ordinary file").unwrap();
+    fs::write(f.path(ADS), b"separate named stream").expect("Windows fixture needs NTFS");
+    assert_eq!(fs::read(f.path(ADS)).unwrap(), b"separate named stream");
+    assert_eq!(fs::read(f.path("source.mp4")).unwrap(), b"ordinary file");
+    f.packet(&packet(&"a".repeat(64)));
+    let dummy = f.path("must-not-start");
+    denied_exact(
+        cli(&f, ADS, "new.mp4", &dummy, &dummy),
+        "alternate data streams are not accepted",
+    );
+    assert!(!f.path("new.mp4").exists());
     f.assert_no_stage();
 }
 
