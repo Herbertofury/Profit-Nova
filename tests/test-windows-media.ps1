@@ -77,6 +77,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Pinned FFprobe did not start.' }
     & cargo test --locked -- --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Windows CLI and media validation failed.' }
+    $env:CARGO_INCREMENTAL = '0'
+    & cargo build --release --locked
+    if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
+    $candidate = Join-Path $env:RUNNER_TEMP 'profit-nova-portable'
+    [IO.Directory]::CreateDirectory($candidate) | Out-Null
+    & python ./scripts/package_portable.py --target windows-x86_64 --binary ./target/release/profit-nova.exe `
+        --output (Join-Path $candidate 'Profit-Nova-Windows-x86_64.zip') `
+        --ffmpeg $env:PROFIT_NOVA_FFMPEG --ffprobe $env:PROFIT_NOVA_FFPROBE
+    if ($LASTEXITCODE -ne 0) { throw 'Extracted Windows portable demo failed.' }
+
 }
 finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force
