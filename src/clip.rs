@@ -176,6 +176,21 @@ pub struct Receipt {
 }
 
 fn local_path(path: &Path) -> Result<PathBuf> {
+    // Classify URL-shaped input before path components can reinterpret the colon
+    // as a Windows alternate data stream. A single-letter drive is not a scheme.
+    if path
+        .to_str()
+        .and_then(|raw| raw.split_once("://"))
+        .is_some_and(|(scheme, _)| {
+            scheme.len() > 1
+                && scheme.as_bytes()[0].is_ascii_alphabetic()
+                && scheme
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        })
+    {
+        return fail("media URLs are not accepted; use a local path");
+    }
     #[cfg(windows)]
     if !path.is_absolute() && path.has_root() {
         return fail("only fully qualified drive paths or workspace-relative paths are accepted");
