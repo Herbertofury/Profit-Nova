@@ -202,3 +202,62 @@ clip and scope hashes, not source IDs or account names. The JSON receipt
 identifies the approved transcript and generated VTT by hash. Local
 fingerprints are not signed rights or publication evidence. Preview the
 captions in a player with the MP4 before you share them.
+
+## Prepare a private clip handoff
+
+Save the UTF-8 JSON stdout from both the render and the caption export. Watch
+the exact MP4 with its sidecar, check all audio (including music and effects),
+visibility of private material, current permission and any required credits or
+disclosures. These are operator checks. Profit Nova cannot independently
+verify rights, revocations, music licensing, or whether disclosure is required.
+
+Create a private review packet. The example values below describe synthetic
+material and are **not** default decisions for a real clip. Use the exact
+clip hashes from the render receipt, the VTT hash from the caption receipt,
+and your actual reviewed time in Unix seconds:
+
+```json
+{
+  "schemaVersion": 1,
+  "clipScopeSha256": "<from render receipt>",
+  "clipRevisionSha256": "<from render receipt>",
+  "captionsSha256": "<from caption receipt>",
+  "reviewedAtUnix": 0,
+  "checks": {
+    "rightsStatus": "confirmed-not-revoked",
+    "audioRights": "confirmed",
+    "captionAccuracy": "confirmed",
+    "visiblePrivacy": "confirmed",
+    "attribution": {"status": "required", "text": "Approved credit wording."},
+    "sponsorDisclosure": {"status": "not-required"},
+    "syntheticDisclosure": {"status": "required", "text": "Synthetic demonstration."}
+  }
+}
+```
+
+Set uncertain checks to `needs-review` (for attribution and disclosure, use
+`{"status":"needs-review"}`), and record known revoked rights with `revoked`.
+Never mark a check confirmed because the example does. A required credit or
+disclosure needs its approved wording. Keep reviews and handoffs in a private
+folder; they may contain account and attribution details.
+
+```sh
+cargo run --locked -- prepare-clip-handoff RIGHTS.json render-receipt.json draft.mp4 \
+  caption-receipt.json captions.vtt review.json NEW-HANDOFF.json --review-sha256 REVIEWED_LOWERCASE_HASH
+```
+
+Calculate the supplied SHA-256 against the version of `review.json` you reviewed.
+The command verifies the actual MP4 and VTT, checks their scope and review,
+and writes fresh JSON without overwriting any file. The terminal receipt
+only reports outcome, remaining check keys, and the handoff digest.
+
+- **Needs operator review:** the private JSON records all outstanding checks.
+  There is no draft approval. Review again and choose a new output filename.
+- **Locally reviewed:** all checks are confirmed in the packet. Copy the
+  `draftApproval` object into the private `review-campaign` packet if that
+  workflow applies. This alone leaves that workflow waiting for verified
+  publication evidence. Recheck current permissions and platform rules
+  before any real publish or submit step.
+- **Refused:** revoked or expired rights, changed assets or hashes, and
+  inconsistent scope never produce a handoff. No platform was contacted,
+  nothing was posted or submitted, and no payment was verified.
