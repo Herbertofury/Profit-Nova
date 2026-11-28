@@ -66,7 +66,7 @@ struct Rights {
 pub(super) struct Packet {
     schema_version: u8,
     campaign_id: String,
-    source_asset_sha256: String,
+    pub(super) source_asset_sha256: String,
     destination: campaign::Destination,
     pub(super) start_ms: u64,
     end_ms: u64,
@@ -122,6 +122,19 @@ impl Packet {
             "destination": self.destination,
             "approvedAtUnix": approved_at_unix,
         })
+    }
+
+    pub(super) fn analysis_scope_sha256(&self, window_ms: u64) -> Result<String> {
+        let scope = serde_json::to_vec(&(
+            "profit-nova-visual-activity-v1",
+            &self.campaign_id,
+            &self.source_asset_sha256,
+            &self.destination,
+            self.start_ms,
+            self.end_ms,
+            window_ms,
+        ))?;
+        Ok(format!("{:x}", Sha256::digest(scope)))
     }
 
     fn scope_sha256(&self, revision: &str, caption_duration_ms: u64) -> Result<String> {
@@ -284,7 +297,13 @@ impl Stage {
 impl Drop for Stage {
     fn drop(&mut self) {
         // Never recursive-clean user paths or follow arbitrary child filenames.
-        for name in ["source.mp4", "clip.mp4", "captions.vtt", "handoff.json"] {
+        for name in [
+            "source.mp4",
+            "clip.mp4",
+            "captions.vtt",
+            "handoff.json",
+            "candidates.json",
+        ] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -356,30 +375,44 @@ fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
     }
 }
 
+fn bounded_stdout(
+    mut child: Child,
+    limit: u64,
+    timeout: Duration,
+    failed: &'static str,
+) -> Result<Vec<u8>> {
+    let stdout = child.stdout.take().expect("piped stdout");
+    thread::scope(|scope| -> Result<Vec<u8>> {
+        let reader = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            stdout
+                .take(limit + 1)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes)
+        });
+        let status = wait(&mut child, timeout)?;
+        let bytes = reader.join().map_err(|_| "media output reader failed")??;
+        if !status.success() || bytes.len() as u64 > limit {
+            return fail(failed);
+        }
+        Ok(bytes)
+    })
+}
+
 fn probe(path: &Path, work: &Path, leaf: &str) -> Result<Probe> {
-    let mut child = tool(path, work)
+    let child = tool(path, work)
         .args(["-v", "error"])
         .args(LOCAL_MP4)
         .args(["-show_entries", "format=duration,start_time:stream=codec_name,codec_type,width,height,sample_aspect_ratio,avg_frame_rate,duration:stream_disposition=attached_pic", "-of", "json", "-i", leaf])
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|_| "trusted FFprobe could not start")?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let bytes = thread::scope(|scope| -> Result<Vec<u8>> {
-        let reader = scope.spawn(move || {
-            let mut bytes = Vec::new();
-            stdout
-                .take(PROBE_LIMIT + 1)
-                .read_to_end(&mut bytes)
-                .map(|_| bytes)
-        });
-        let status = wait(&mut child, PROBE_TIMEOUT)?;
-        let bytes = reader.join().map_err(|_| "media probe reader failed")??;
-        if !status.success() || bytes.len() as u64 > PROBE_LIMIT {
-            return fail("media probe failed or exceeded its output limit");
-        }
-        Ok(bytes)
-    })?;
+    let bytes = bounded_stdout(
+        child,
+        PROBE_LIMIT,
+        PROBE_TIMEOUT,
+        "media probe failed or exceeded its output limit",
+    )?;
     serde_json::from_slice(&bytes).map_err(|_| "invalid media probe result".into())
 }
 
@@ -447,6 +480,70 @@ fn source_compatible(media: &Probe, end: u64) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub(super) const THUMB_PIXELS: usize = 64 * 36;
+pub(super) const THUMB_INTERVAL_MS: u64 = 250;
+
+fn stage_reviewed_source(
+    packet: &Packet,
+    source: File,
+    stage: &Stage,
+    ffprobe: &Path,
+) -> Result<()> {
+    let source_path = stage.0.join("source.mp4");
+    let mut input = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&source_path)?;
+    let (_, hash) = digest_copy(source, &mut input, MAX_SOURCE)?;
+    drop(input);
+    if hash != packet.source_asset_sha256 {
+        return fail("source digest differs from the reviewed asset");
+    }
+    source_compatible(&probe(ffprobe, &stage.0, "source.mp4")?, packet.end_ms)
+}
+
+pub(super) fn sample_reviewed_video(
+    packet: &Packet,
+    source: &Path,
+    planned_output: &Path,
+    ffmpeg: &Path,
+    ffprobe: &Path,
+    duration: u64,
+) -> Result<Vec<u8>> {
+    if !mp4_path(source) {
+        return fail("candidate analysis requires a local .mp4 source");
+    }
+    let (parent, _) = fresh_path(planned_output, "json", "candidate JSON")?;
+    let source = checked_file(&local_path(source)?, MAX_SOURCE)?;
+    let ffmpeg = verify_tool(ffmpeg, "ffmpeg", "ffmpeg.exe")?;
+    let ffprobe = verify_tool(ffprobe, "ffprobe", "ffprobe.exe")?;
+    let stage = Stage::create(&parent)?;
+    stage_reviewed_source(packet, source, &stage, &ffprobe)?;
+    let frames = duration / THUMB_INTERVAL_MS;
+    let child = tool(&ffmpeg, &stage.0)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-filter_threads", "1"])
+        .args(LOCAL_MP4)
+        .args([
+            "-ss", &seconds(packet.start_ms), "-threads", "2", "-max_pixels", "8294400",
+            "-i", "source.mp4", "-t", &seconds(duration), "-map", "0:v:0", "-an",
+            "-vf", "fps=4:start_time=0,scale=64:36:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=64:36:(ow-iw)/2:(oh-ih)/2,setsar=1,format=gray",
+            "-frames:v", &frames.to_string(), "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo", "pipe:1",
+        ])
+        .stdout(Stdio::piped()).spawn().map_err(|_| "trusted FFmpeg could not start visual analysis")?;
+    let bytes = bounded_stdout(
+        child,
+        frames * THUMB_PIXELS as u64,
+        Duration::from_secs(65),
+        "local visual analysis failed or exceeded its thumbnail limit",
+    )?;
+    if bytes.len() != frames as usize * THUMB_PIXELS {
+        return fail(
+            "source did not yield the exact thumbnail timeline; use a shorter verified interval",
+        );
+    }
+    Ok(bytes)
 }
 
 fn render(path: &Path, work: &Path, start: u64, duration: u64) -> Result<()> {
@@ -612,6 +709,7 @@ fn promote(stage_file: &Path, output: &Path, label: &str) -> Result<()> {
 pub(super) enum Export {
     Captions,
     Handoff,
+    Candidates,
 }
 pub(super) fn write_export(
     packet: &Packet,
@@ -622,6 +720,7 @@ pub(super) fn write_export(
     let (extension, label, leaf) = match kind {
         Export::Captions => ("vtt", "WebVTT", "captions.vtt"),
         Export::Handoff => ("json", "handoff JSON", "handoff.json"),
+        Export::Candidates => ("json", "candidate JSON", "candidates.json"),
     };
     let (parent, output) = fresh_path(output, extension, label)?;
     let stage = Stage::create(&parent)?;
@@ -650,16 +749,7 @@ pub fn run(
     let ffmpeg = verify_tool(ffmpeg, "ffmpeg", "ffmpeg.exe")?;
     let ffprobe = verify_tool(ffprobe, "ffprobe", "ffprobe.exe")?;
     let stage = Stage::create(&parent)?;
-    let mut input = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(stage.0.join("source.mp4"))?;
-    let (_, hash) = digest_copy(source, &mut input, MAX_SOURCE)?;
-    drop(input);
-    if hash != packet.source_asset_sha256 {
-        return fail("source digest differs from the reviewed asset");
-    }
-    source_compatible(&probe(&ffprobe, &stage.0, "source.mp4")?, packet.end_ms)?;
+    stage_reviewed_source(&packet, source, &stage, &ffprobe)?;
     render(&ffmpeg, &stage.0, packet.start_ms, duration)?;
     let rendered = stage.0.join("clip.mp4");
     let clip = checked_file(&rendered, MAX_OUTPUT)?;
