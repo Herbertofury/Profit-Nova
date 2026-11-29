@@ -105,6 +105,13 @@ def main():
     after = pn("inspect-clip-batch", *batch_args, *plan_arg)
     need(after["counts"] == dict(missing=1, incomplete=0, conflicting=0, verified=1),
          "Incorrect verification count after render")
+    html = run(tools[0], "inspect-clip-batch", *batch_args, *plan_arg, "--html")
+    need(html.startswith(b"<!doctype html>") and b"Content-Security-Policy" in html
+         and html.count(b'data-state="verified"') == 1 and html.count(b'data-state="missing"') == 1
+         and b"<script" not in html and b"https://" not in html
+         and b"synthetic-no-account-no-post" not in html, "Unexpected offline review page")
+    with (workspace / "batch-review.html").open("xb") as page:
+        page.write(html)
     replay = pn("run-planned-clip", *execute_args,
                 "--ffmpeg", "nonexistent-ffmpeg", "--ffprobe", "nonexistent-ffprobe")
     need(replay["status"] == "already-verified-local", "Exact replay did not bypass media tools")
@@ -142,7 +149,8 @@ def main():
     need(handoff["status"] == "needs-operator-review" and handoff_doc["draftApproval"] is None,
          "Synthetic demo must not produce an approval")
     result = dict(syntheticOnly=True, candidateCount=ranked["candidateCount"], verifiedClipCount=1,
-                  exactReplayWithoutTools=True, captionsSha256=caption["captionsSha256"],
+                  exactReplayWithoutTools=True, offlineReviewSha256=sha(workspace / "batch-review.html"),
+                  captionsSha256=caption["captionsSha256"],
                   clipRevisionSha256=render["clipRevisionSha256"], draftApproved=False,
                   providerContacted=False, published=False)
     write(workspace / "RESULTS.json", result)

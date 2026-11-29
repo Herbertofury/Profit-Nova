@@ -53,3 +53,7 @@ and no payment is verified. Keep private review packets out of public repos.
 
 The archive manifest fingerprints the exact packaged files plus the build
 source/toolchain. Its contents do not replace publisher authentication.
+
+The synthetic demo also writes `batch-review.html`. Open it locally to review
+verified and missing jobs; it makes no network requests. Real reports contain
+local filenames and digests and should stay private.
