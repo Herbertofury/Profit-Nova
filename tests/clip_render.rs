@@ -1081,6 +1081,10 @@ fn run_planned_clip(f: &Fixture, job: &str, plan: &str, ffmpeg: &Path, ffprobe: 
 }
 
 fn inspect_cli(f: &Fixture, plan: &str) -> Output {
+    inspect_cli_mode(f, plan, &[])
+}
+
+fn inspect_cli_mode(f: &Fixture, plan: &str, extra: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_profit-nova"))
         .current_dir(&f.0)
         .args([
@@ -1092,6 +1096,7 @@ fn inspect_cli(f: &Fixture, plan: &str) -> Output {
             "--plan-sha256",
             plan,
         ])
+        .args(extra)
         .env("PROFIT_NOVA_FFMPEG", f.path("must-not-start"))
         .env("PROFIT_NOVA_FFPROBE", f.path("must-not-start"))
         .output()
@@ -1128,6 +1133,22 @@ fn observed_batch(f: &Fixture, plan: &str, states: [&str; 2]) -> Value {
             states.iter().filter(|&&v| v == key).count()
         );
     }
+    let out = inspect_cli_mode(f, plan, &["--html"]);
+    assert!(out.status.success() && out.stderr.is_empty());
+    let html = String::from_utf8(out.stdout).unwrap();
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("Content-Security-Policy"));
+    assert!(html.contains(plan));
+    assert!(!html.contains("private-fixture"));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("https://"));
+    for key in ["missing", "incomplete", "conflicting", "verified"] {
+        assert_eq!(
+            html.matches(&format!("data-state=\"{key}\"")).count(),
+            states.iter().filter(|&&v| v == key).count()
+        );
+        assert!(html.contains(&format!("href=\"#{key}\"")));
+    }
     body
 }
 
@@ -1153,6 +1174,10 @@ fn exercise_planned_execution(
     assert!(!f.path(&first_folder).exists());
     assert!(!f.path(&second_folder).exists());
     denied(inspect_cli(f, &"e".repeat(64)), "plan bytes differ");
+    denied(
+        inspect_cli_mode(f, &"e".repeat(64), &["--html"]),
+        "plan bytes differ",
+    );
     denied(
         run_planned_clip(f, second_id, &"a".repeat(64), &no_tool, &no_tool),
         "plan bytes differ",
