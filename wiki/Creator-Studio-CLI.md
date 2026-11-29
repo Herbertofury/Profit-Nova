@@ -391,3 +391,18 @@ artifacts. It is a point-in-time read, not a way to detect a running process.
 
 The report includes the verified clip digest only for jobs in that last
 state. A verified local render is not draft approval, publication or payment.
+
+
+### Review a batch in a browser without uploading it
+
+Run the same inspection with `--html` and save the output to a new local file.
+Open it in your browser for a compact, collapsible overview of verified,
+conflicting, incomplete and missing jobs. It uses no scripts, media links or
+network requests. The output includes local filenames and file fingerprints;
+keep it private. The report is a snapshot, not approval, so re-run inspection
+after changes. The default command still prints the original JSON.
+
+```sh
+profit-nova inspect-clip-batch RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE \
+  --plan-sha256 HASH --html > batch-review.html
+```
