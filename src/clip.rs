@@ -328,6 +328,7 @@ impl Drop for Stage {
             "candidates.json",
             "batch.json",
             "render-receipt.json",
+            "review.html",
         ] {
             let _ = fs::remove_file(self.0.join(name));
         }
@@ -787,6 +788,7 @@ pub(super) enum Export {
     Candidates,
     Batch,
     RenderReceipt,
+    ReviewPreview,
 }
 pub(super) fn write_export(
     packet: &Packet,
@@ -800,6 +802,7 @@ pub(super) fn write_export(
         Export::Candidates => ("json", "candidate JSON", "candidates.json"),
         Export::Batch => ("json", "batch JSON", "batch.json"),
         Export::RenderReceipt => ("json", "render receipt JSON", "render-receipt.json"),
+        Export::ReviewPreview => ("html", "local preview HTML", "review.html"),
     };
     let (parent, output) = fresh_path(output, extension, label)?;
     let stage = Stage::create(&parent)?;
