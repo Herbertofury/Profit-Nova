@@ -473,18 +473,20 @@ fn millis(value: &str) -> Result<u64> {
         .ok_or_else(|| "media timestamp exceeds limits".into())
 }
 
-fn source_compatible(media: &Probe, end: u64) -> Result<()> {
+fn source_compatible(media: &Probe, end: u64) -> Result<u64> {
     let (video, audio) = media.av()?;
     let (w, h) = (video.width.unwrap_or(0), video.height.unwrap_or(0));
-    let timing_ok = [
+    let usable_duration_ms = [
         Some(media.format.duration.as_str()),
         video.duration.as_deref(),
         audio.duration.as_deref(),
     ]
     .into_iter()
-    .all(|s| {
-        s.and_then(|value| millis(value).ok())
-            .is_some_and(|n| n >= end && n <= MAX_SOURCE_MS)
+    .try_fold(MAX_SOURCE_MS, |shortest, value| {
+        value
+            .and_then(|text| millis(text).ok())
+            .filter(|&n| n >= end && n <= MAX_SOURCE_MS)
+            .map(|n| shortest.min(n))
     });
     let fps_ok = video
         .avg_frame_rate
@@ -497,14 +499,48 @@ fn source_compatible(media: &Probe, end: u64) -> Result<()> {
         || u64::from(w) * u64::from(h) > SOURCE_PIXELS
         || !matches!(video.sample_aspect_ratio.as_deref(), Some("1:1") | None)
         || media.format.start_time.as_deref().map(millis).transpose()? != Some(0)
-        || !timing_ok
+        || usable_duration_ms.is_none()
         || !fps_ok
     {
         return fail(
             "source size, timing, frame rate, or pixel shape is outside the supported MP4 profile",
         );
     }
-    Ok(())
+    usable_duration_ms.ok_or_else(|| "source timing is outside the supported MP4 profile".into())
+}
+
+pub(super) fn inspect_source_profile(
+    source: &Path,
+    workspace: &Path,
+    ffprobe: &Path,
+) -> Result<serde_json::Value> {
+    if !mp4_path(source) {
+        return fail("source preflight requires one local .mp4 file");
+    }
+    let source = checked_file(&local_path(source)?, MAX_SOURCE)?;
+    let parent = local_path(workspace)?;
+    if !parent.is_dir() {
+        return fail("select an existing private local workspace");
+    }
+    let ffprobe = verify_tool(ffprobe, "ffprobe", "ffprobe.exe")?;
+    let stage = Stage::create(&parent)?;
+    let (bytes, sha256) = stage_source_bytes(source, &stage)?;
+    let media = probe(&ffprobe, &stage.0, "source.mp4")?;
+    let usable_duration_ms = source_compatible(&media, MIN_CLIP_MS)?;
+    let (video, _) = media.av()?;
+    Ok(serde_json::json!({
+        "schemaVersion": 1,
+        "status": "compatible-source-profile",
+        "sourceAssetSha256": sha256,
+        "sourceBytes": bytes,
+        "usableDurationMs": usable_duration_ms,
+        "width": video.width,
+        "height": video.height,
+        "maxReviewIntervalMs": MAX_CLIP_MS,
+        "rightsChecked": false,
+        "providerContacted": false,
+        "published": false
+    }))
 }
 
 pub(super) const THUMB_PIXELS: usize = 64 * 36;
@@ -522,23 +558,25 @@ pub(super) fn verify_source_bytes(packet: &Packet, source: &Path) -> Result<()> 
     Ok(())
 }
 
+fn stage_source_bytes(source: File, stage: &Stage) -> Result<(u64, String)> {
+    let output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(stage.0.join("source.mp4"))?;
+    digest_copy(source, output, MAX_SOURCE)
+}
+
 fn stage_reviewed_source(
     packet: &Packet,
     source: File,
     stage: &Stage,
     ffprobe: &Path,
 ) -> Result<()> {
-    let source_path = stage.0.join("source.mp4");
-    let mut input = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&source_path)?;
-    let (_, hash) = digest_copy(source, &mut input, MAX_SOURCE)?;
-    drop(input);
+    let (_, hash) = stage_source_bytes(source, stage)?;
     if hash != packet.source_asset_sha256 {
         return fail("source digest differs from the reviewed asset");
     }
-    source_compatible(&probe(ffprobe, &stage.0, "source.mp4")?, packet.end_ms)
+    source_compatible(&probe(ffprobe, &stage.0, "source.mp4")?, packet.end_ms).map(|_| ())
 }
 
 pub(super) fn sample_reviewed_video(

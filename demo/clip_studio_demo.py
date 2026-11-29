@@ -67,6 +67,13 @@ def main():
         "-map", "[v]", "-map", "4:a", "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "synthetic.mp4",
     )
+    media = pn("inspect-clip-source", "synthetic.mp4", ".", "--ffprobe", str(tools[2]))
+    need(media["status"] == "compatible-source-profile" and not media["rightsChecked"]
+         and media["sourceAssetSha256"] == sha(workspace / "synthetic.mp4")
+         and media["sourceBytes"] == (workspace / "synthetic.mp4").stat().st_size
+         and media["usableDurationMs"] == 8000 and media["maxReviewIntervalMs"] == 60000,
+         "Source preflight did not verify the exact local fixture")
+    write(workspace / "source-profile.json", media)
     # This explicit local fixture scope applies only to the generated color/test
     # patterns and silence. It is not an authorization template for real footage.
     now = int(time.time())
@@ -149,7 +156,7 @@ def main():
     need(handoff["status"] == "needs-operator-review" and handoff_doc["draftApproval"] is None,
          "Synthetic demo must not produce an approval")
     result = dict(syntheticOnly=True, candidateCount=ranked["candidateCount"], verifiedClipCount=1,
-                  exactReplayWithoutTools=True, offlineReviewSha256=sha(workspace / "batch-review.html"),
+                  exactReplayWithoutTools=True, sourcePreflightVerified=True, offlineReviewSha256=sha(workspace / "batch-review.html"),
                   captionsSha256=caption["captionsSha256"],
                   clipRevisionSha256=render["clipRevisionSha256"], draftApproved=False,
                   providerContacted=False, published=False)

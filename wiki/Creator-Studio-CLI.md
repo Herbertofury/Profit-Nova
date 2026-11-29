@@ -63,6 +63,21 @@ omitted evidence cannot be discovered. Keep publishing, submission, final
 approval and settled cash distinct. For a real Content Rewards campaign, see
 [the current creator terms](https://contentrewards.com/terms).
 
+## Check a local creator source before planning clips
+
+```sh
+cargo run --locked -- inspect-clip-source SOURCE.mp4 PRIVATE_WORKSPACE --ffprobe /path/to/ffprobe
+```
+
+Use a creator-owned or authorized local file and an existing private workspace.
+The preflight briefly stages a private copy and reports its SHA-256, byte count,
+dimensions and usable duration. It checks the renderer's H.264/AAC MP4 profile
+and refuses incompatible, empty or oversized files. The source limit is 1 GiB
+and eight hours; each approved ranking interval remains capped at 60 seconds.
+It neither checks rights nor starts a render or contacts a provider. If the
+creator supplies a trimmed excerpt, confirm highlight times against that exact
+file before creating its private rights packet.
+
 ## Render a rights-reviewed local vertical clip
 
 ```sh
