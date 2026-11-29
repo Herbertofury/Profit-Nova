@@ -1411,6 +1411,44 @@ fn ranks_two_silent_visual_regions_and_renders_a_human_edited_pick() {
         ],
     );
     let media = fs::read(f.path("private-fixture-source.mp4")).unwrap();
+    let preflight = |source: &str| {
+        Command::new(env!("CARGO_BIN_EXE_profit-nova"))
+            .current_dir(&f.0)
+            .args(["inspect-clip-source", source, ".", "--ffprobe"])
+            .arg(&ffprobe)
+            .output()
+            .unwrap()
+    };
+    let intake = preflight("private-fixture-source.mp4");
+    assert!(
+        intake.status.success(),
+        "{}",
+        String::from_utf8_lossy(&intake.stderr)
+    );
+    assert!(!String::from_utf8_lossy(&intake.stdout).contains("private-fixture"));
+    let source_profile: Value = serde_json::from_slice(&intake.stdout).unwrap();
+    assert_eq!(source_profile["status"], "compatible-source-profile");
+    assert_eq!(
+        source_profile["sourceAssetSha256"],
+        format!("{:x}", Sha256::digest(&media))
+    );
+    assert_eq!(source_profile["sourceBytes"], media.len());
+    assert_eq!(source_profile["usableDurationMs"], 8000);
+    assert_eq!(source_profile["maxReviewIntervalMs"], 60000);
+    assert_eq!(source_profile["rightsChecked"], false);
+    assert_eq!(source_profile["providerContacted"], false);
+    assert_eq!(source_profile["published"], false);
+    fs::write(f.path("damaged.mp4"), b"not a valid MP4").unwrap();
+    denied(preflight("damaged.mp4"), "media probe failed");
+    denied(
+        preflight("https://invalid.example/clip.mp4"),
+        "media URLs are not accepted",
+    );
+    assert_eq!(
+        fs::read(f.path("private-fixture-source.mp4")).unwrap(),
+        media
+    );
+    f.assert_no_stage();
     let mut p = packet(&format!("{:x}", Sha256::digest(&media)));
     p["startMs"] = json!(250);
     p["endMs"] = json!(8000);
