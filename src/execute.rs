@@ -265,3 +265,117 @@ pub fn run(paths: [&Path; 6], job_id: &str, plan_sha256: &str) -> Result<Receipt
         published: false,
     })
 }
+
+impl BatchStatus<'_> {
+    /// Offline presentation of the same checked state; never opens media or paths.
+    pub fn review_html(&self) -> Result<String> {
+        use crate::escape;
+        use std::fmt::Write;
+        let groups = [
+            (
+                "verified",
+                "Verified",
+                self.counts.verified,
+                "These local outputs and receipts match the plan. Verify the creative edit and captions separately.",
+            ),
+            (
+                "conflicting",
+                "Conflicting",
+                self.counts.conflicting,
+                "Inspect the existing files separately. Keep them unchanged while you compare the receipt and plan.",
+            ),
+            (
+                "incomplete",
+                "Incomplete",
+                self.counts.incomplete,
+                "Check whether a local render is still running before taking any action.",
+            ),
+            (
+                "missing",
+                "Missing",
+                self.counts.missing,
+                "No output is recorded. Explicitly choose a planned job when you are ready to render.",
+            ),
+        ];
+        let mut out = String::from(
+            r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Clip batch review · Profit Nova</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#08090b;color:#f1f4fb}
+*{box-sizing:border-box}body{margin:0 auto;padding:clamp(16px,4vw,42px);max-width:62rem;line-height:1.5}
+h1,h2,p,dl{margin:0}h1{font-size:clamp(1.9rem,5vw,3rem);letter-spacing:-.04em}h2{font-size:1.15rem}
+header p,section p,footer,dt{color:#b0bbcd}.eyebrow{font-size:.78rem;font-weight:700;text-transform:uppercase;letter-spacing:.13em;color:#94d9d4}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(7.5rem,1fr));gap:.55rem;margin:1.2rem 0}
+nav a{background:#131923;border:1px solid #37455a;border-radius:.65rem;padding:.65rem .8rem;color:inherit;text-decoration:none}
+nav a:hover{border-color:#a2ddd9}nav strong{display:block;font-size:1.35rem}
+a:focus-visible,summary:focus-visible{outline:3px solid #9fe3dc;outline-offset:3px}
+section{margin:0 0 .75rem;padding:.8rem 1rem;border:1px solid #2b3747;border-radius:.65rem;background:#10151d;scroll-margin-top:12px}
+section:target{border-color:#a2ddd9}summary{cursor:pointer;font-weight:700;color:#ecf3fb}
+ul{padding:0;list-style:none;margin:.55rem 0 0}li+li{border-top:1px solid #2b3747;margin-top:.5rem;padding-top:.5rem}
+dl{display:grid;grid-template-columns:clamp(5rem,20vw,8.6rem) minmax(0,1fr);column-gap:.55rem;font-size:.86rem}
+dd{margin:0}code{overflow-wrap:anywhere}li details{padding:.33rem 0}li summary span{color:#b0bbcd;font-size:.8rem;margin-inline-start:.4rem}li dl{margin-top:.35rem}footer{margin:.9rem 0;font-size:.82rem}
+@media print{:root,section,nav a{color:#000;background:#fff}header p,section p,footer,dt,.eyebrow,summary{color:#222}}
+</style></head><body>
+<header><p class="eyebrow">Profit Nova · Creator Studio</p><h1>Clip batch review</h1>
+<p>Local inspection only. A verified render is still a draft and has not been approved or published.</p></header>
+<nav aria-label="Jump to clip status">
+"#,
+        );
+        for (state, title, count, _) in groups {
+            writeln!(
+                out,
+                "<a href=\"#{state}\"><strong>{count}</strong>{title}</a>"
+            )?;
+        }
+        out.push_str("</nav><main>\n");
+        for (state, title, count, note) in groups {
+            let display = if count > 0 { " open" } else { "" };
+            writeln!(
+                out,
+                "<section id=\"{state}\"><h2>{title} · {count}</h2><p>{note}</p><details{display}><summary>Show {title} jobs</summary>"
+            )?;
+            if count == 0 {
+                out.push_str("<p>No jobs in this group.</p>");
+            } else {
+                out.push_str("<ul>\n");
+                for (index, j) in self
+                    .jobs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, job)| job.state == state)
+                {
+                    let short_id = j.job_id.get(..12).unwrap_or(&j.job_id);
+                    write!(
+                        out,
+                        "<li data-state=\"{state}\"><details><summary>Clip {} <span>{}</span></summary><dl><dt>File</dt><dd><code>{}</code></dd><dt>Job</dt><dd><code>{}</code></dd><dt>Local folder</dt><dd><code>{}</code></dd><dt>Receipt</dt><dd><code>{}</code></dd>",
+                        index + 1,
+                        escape(short_id),
+                        escape(&j.output_leaf),
+                        escape(&j.job_id),
+                        escape(&j.output_folder),
+                        escape(j.receipt_leaf)
+                    )?;
+                    if let Some(digest) = &j.clip_revision_sha256 {
+                        write!(
+                            out,
+                            "<dt>Clip SHA-256</dt><dd><code>{}</code></dd>",
+                            escape(digest)
+                        )?;
+                    }
+                    out.push_str("</dl></details></li>\n");
+                }
+                out.push_str("</ul>\n");
+            }
+            out.push_str("</details></section>\n");
+        }
+        writeln!(
+            out,
+            "</main><footer><strong>Private snapshot:</strong> File names and fingerprints are shown. Re-run the inspection after changes. Plan SHA-256: <code>{}</code></footer></body></html>",
+            escape(self.plan_sha256)
+        )?;
+        Ok(out)
+    }
+}
