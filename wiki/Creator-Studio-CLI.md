@@ -421,3 +421,14 @@ after changes. The default command still prints the original JSON.
 profit-nova inspect-clip-batch RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE \
   --plan-sha256 HASH --html > batch-review.html
 ```
+
+### Play verified clips in the private batch workspace
+
+```sh
+profit-nova inspect-clip-batch RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE \
+  --plan-sha256 HASH --preview-html review-first.html
+```
+
+Open the new HTML file **from that same workspace**. Expand a verified job and choose **Preview clip**, then press Play. The page references the already-rendered local MP4; it does not copy, transcode, autoplay, or upload it. Missing, conflicting and incomplete jobs have no player. Only file-scheme video sources are allowed; the page has no script or external requests and is not intended to be served online.
+
+The filename must be a new workspace leaf such as `review-first.html`; the command refuses overwrites. The report checks the exact render and receipt when generated. If the files change, generate a fresh review before playback. Neither the report nor watching the clip approves publication. Use the original `--html` flag when you want a static report without video links.

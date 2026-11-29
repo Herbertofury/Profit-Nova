@@ -100,16 +100,26 @@ pub struct BatchStatus<'a> {
 pub fn inspect<'a>(paths: [&Path; 4], plan_sha256: &'a str) -> Result<BatchStatus<'a>> {
     let [rights, source, plan, workspace] = paths;
     let authority = clip::load_packet(rights)?;
+    let workspace = checked_workspace(workspace)?;
+    inspect_checked(&authority, source, plan, &workspace, plan_sha256)
+}
+
+fn inspect_checked<'a>(
+    authority: &clip::Packet,
+    source: &Path,
+    plan: &Path,
+    workspace: &Path,
+    plan_sha256: &'a str,
+) -> Result<BatchStatus<'a>> {
     let now = clip::epoch_now()?;
     authority.approved_duration(now)?;
-    let jobs = batch::load_plan_jobs(&authority, plan, plan_sha256, now)?;
-    let workspace = checked_workspace(workspace)?;
-    clip::verify_source_bytes(&authority, source)?;
+    let jobs = batch::load_plan_jobs(authority, plan, plan_sha256, now)?;
+    clip::verify_source_bytes(authority, source)?;
 
     let mut counts = Counts::default();
     let mut report = Vec::with_capacity(jobs.len());
     for job in jobs {
-        let paths = JobPaths::new(&workspace, &job);
+        let paths = JobPaths::new(workspace, &job);
         let packet = &job.render_packet;
         let duration = packet.approved_duration(now)?;
         let mut digest = None;
@@ -165,6 +175,55 @@ pub fn inspect<'a>(paths: [&Path; 4], plan_sha256: &'a str) -> Result<BatchStatu
         plan_sha256,
         counts,
         jobs: report,
+        draft_approved: false,
+        provider_contacted: false,
+        published: false,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview<'a> {
+    schema_version: u8,
+    status: &'static str,
+    output_leaf: &'a str,
+    playable_jobs: usize,
+    draft_approved: bool,
+    provider_contacted: bool,
+    published: bool,
+}
+
+pub fn write_preview<'a>(
+    paths: [&Path; 4],
+    plan_sha256: &str,
+    leaf: &'a str,
+) -> Result<Preview<'a>> {
+    let id = leaf
+        .strip_prefix("review-")
+        .and_then(|v| v.strip_suffix(".html"));
+    if !id.is_some_and(|v| {
+        (1..=48).contains(&v.len())
+            && v.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    }) {
+        return fail("preview must be a fresh workspace filename like review-first.html");
+    }
+    let [rights, source, plan, workspace] = paths;
+    let workspace = checked_workspace(workspace)?;
+    let authority = clip::load_packet(rights)?;
+    let status = inspect_checked(&authority, source, plan, &workspace, plan_sha256)?;
+    let html = status.html(true)?;
+    clip::write_export(
+        &authority,
+        clip::Export::ReviewPreview,
+        &workspace.join(leaf),
+        html.as_bytes(),
+    )?;
+    Ok(Preview {
+        schema_version: 1,
+        status: "local-batch-preview-written",
+        output_leaf: leaf,
+        playable_jobs: status.counts.verified,
         draft_approved: false,
         provider_contacted: false,
         published: false,
@@ -269,6 +328,10 @@ pub fn run(paths: [&Path; 6], job_id: &str, plan_sha256: &str) -> Result<Receipt
 impl BatchStatus<'_> {
     /// Offline presentation of the same checked state; never opens media or paths.
     pub fn review_html(&self) -> Result<String> {
+        self.html(false)
+    }
+
+    fn html(&self, preview: bool) -> Result<String> {
         use crate::escape;
         use std::fmt::Write;
         let groups = [
@@ -301,7 +364,13 @@ impl BatchStatus<'_> {
             r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"#,
+        );
+        if preview {
+            out.push_str("; media-src file:");
+        }
+        out.push_str(
+            r#"">
 <title>Clip batch review · Profit Nova</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,sans-serif;background:#08090b;color:#f1f4fb}
@@ -317,10 +386,17 @@ section:target{border-color:#a2ddd9}summary{cursor:pointer;font-weight:700;color
 ul{padding:0;list-style:none;margin:.55rem 0 0}li+li{border-top:1px solid #2b3747;margin-top:.5rem;padding-top:.5rem}
 dl{display:grid;grid-template-columns:clamp(5rem,20vw,8.6rem) minmax(0,1fr);column-gap:.55rem;font-size:.86rem}
 dd{margin:0}code{overflow-wrap:anywhere}li details{padding:.33rem 0}li summary span{color:#b0bbcd;font-size:.8rem;margin-inline-start:.4rem}li dl{margin-top:.35rem}footer{margin:.9rem 0;font-size:.82rem}
-@media print{:root,section,nav a{color:#000;background:#fff}header p,section p,footer,dt,.eyebrow,summary{color:#222}}
+video{display:block;width:min(100%,19rem);max-height:26rem;margin:.5rem 0;background:#000;border-radius:.45rem}
+@media print{video{display:none}:root,section,nav a{color:#000;background:#fff}header p,section p,footer,dt,.eyebrow,summary{color:#222}}
 </style></head><body>
 <header><p class="eyebrow">Profit Nova · Creator Studio</p><h1>Clip batch review</h1>
-<p>Local inspection only. A verified render is still a draft and has not been approved or published.</p></header>
+<p>Local inspection only. A verified render is still a draft and has not been approved or published.</p>"#,
+        );
+        if preview {
+            out.push_str("<p>Open from the original private workspace. Playback reads local files, not copies; make a new review if any file changes.</p>");
+        }
+        out.push_str(
+            r#"</header>
 <nav aria-label="Jump to clip status">
 "#,
         );
@@ -365,7 +441,22 @@ dd{margin:0}code{overflow-wrap:anywhere}li details{padding:.33rem 0}li summary s
                             escape(digest)
                         )?;
                     }
-                    out.push_str("</dl></details></li>\n");
+                    out.push_str("</dl>");
+                    if preview && state == "verified" {
+                        // Construct the only permitted URL from a known job digest,
+                        // never from a path read out of a user-editable document.
+                        if !crate::campaign::digest(&j.job_id) {
+                            return fail("invalid verified job identity");
+                        }
+                        let id = &j.job_id;
+                        writeln!(
+                            out,
+                            "<details><summary>Preview clip {}</summary><video controls preload=\"none\" aria-label=\"Clip {} playback\"><source src=\"./job-{id}/clip-{id}.mp4\" type=\"video/mp4\">This browser cannot play the local MP4.</video></details>",
+                            index + 1,
+                            index + 1
+                        )?;
+                    }
+                    out.push_str("</details></li>\n");
                 }
                 out.push_str("</ul>\n");
             }

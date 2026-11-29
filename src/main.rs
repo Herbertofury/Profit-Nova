@@ -384,7 +384,7 @@ fn verify(output: &Path) -> Result<()> {
 fn run() -> Result<()> {
     use std::{ffi::OsStr, io::Write};
     let a: Vec<_> = env::args_os().skip(1).collect();
-    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json | inspect-clip-source SOURCE.mp4 WORKSPACE --ffprobe EXECUTABLE | render-clip RIGHTS.json SOURCE.mp4 NEW.mp4 --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | export-captions RIGHTS.json RENDER.json CLIP.mp4 TRANSCRIPT.json NEW.vtt --approved-transcript-sha256 HASH | prepare-clip-handoff RIGHTS.json RENDER.json CLIP.mp4 CAPTIONS.json CAPTIONS.vtt REVIEW.json NEW.json --review-sha256 HASH | rank-clip-candidates RIGHTS.json SOURCE.mp4 NEW.json --window-ms MS --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | plan-clip-batch RIGHTS.json SOURCE.mp4 CANDIDATES.json SELECTION.json NEW.json --selection-sha256 HASH | run-planned-clip RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE --job-id ID --plan-sha256 HASH --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | inspect-clip-batch RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE --plan-sha256 HASH [--html]";
+    let usage = "profit-nova plan BRIEF.json | bundle BRIEF.json NEW_DIRECTORY [--typst EXECUTABLE] | verify DIRECTORY | review-campaign PACKET.json | inspect-clip-source SOURCE.mp4 WORKSPACE --ffprobe EXECUTABLE | render-clip RIGHTS.json SOURCE.mp4 NEW.mp4 --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | export-captions RIGHTS.json RENDER.json CLIP.mp4 TRANSCRIPT.json NEW.vtt --approved-transcript-sha256 HASH | prepare-clip-handoff RIGHTS.json RENDER.json CLIP.mp4 CAPTIONS.json CAPTIONS.vtt REVIEW.json NEW.json --review-sha256 HASH | rank-clip-candidates RIGHTS.json SOURCE.mp4 NEW.json --window-ms MS --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | plan-clip-batch RIGHTS.json SOURCE.mp4 CANDIDATES.json SELECTION.json NEW.json --selection-sha256 HASH | run-planned-clip RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE --job-id ID --plan-sha256 HASH --ffmpeg EXECUTABLE --ffprobe EXECUTABLE | inspect-clip-batch RIGHTS.json SOURCE.mp4 PLAN.json WORKSPACE --plan-sha256 HASH [--html | --preview-html review-NAME.html]";
     match a.as_slice() {
         [verb] if verb == "--help" || verb == "-h" => println!("{usage}"),
         [verb, b] if verb == "plan" => {
@@ -595,23 +595,30 @@ fn run() -> Result<()> {
             extra @ ..,
         ] if verb == "inspect-clip-batch"
             && flag == "--plan-sha256"
-            && (extra.is_empty() || extra == ["--html"]) =>
+            && (extra.is_empty()
+                || extra == ["--html"]
+                || matches!(extra, [mode, _] if mode == "--preview-html")) =>
         {
-            let status = execute::inspect(
-                [
-                    Path::new(rights),
-                    Path::new(source),
-                    Path::new(plan),
-                    Path::new(workspace),
-                ],
-                plan_hash
-                    .to_str()
-                    .ok_or("plan SHA-256 must be lowercase hexadecimal")?,
-            )?;
-            if extra.is_empty() {
-                std::io::stdout().write_all(&format_json(&status)?)?;
+            let paths = [
+                Path::new(rights),
+                Path::new(source),
+                Path::new(plan),
+                Path::new(workspace),
+            ];
+            let hash = plan_hash
+                .to_str()
+                .ok_or("plan SHA-256 must be lowercase hexadecimal")?;
+            if let [_, leaf] = extra {
+                let leaf = leaf.to_str().ok_or("preview filename must be ASCII")?;
+                let receipt = execute::write_preview(paths, hash, leaf)?;
+                std::io::stdout().write_all(&format_json(&receipt)?)?;
             } else {
-                std::io::stdout().write_all(status.review_html()?.as_bytes())?;
+                let status = execute::inspect(paths, hash)?;
+                if extra.is_empty() {
+                    std::io::stdout().write_all(&format_json(&status)?)?;
+                } else {
+                    std::io::stdout().write_all(status.review_html()?.as_bytes())?;
+                }
             }
         }
         [verb, o] if verb == "verify" => {

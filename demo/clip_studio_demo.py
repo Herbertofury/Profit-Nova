@@ -119,6 +119,15 @@ def main():
          and b"synthetic-no-account-no-post" not in html, "Unexpected offline review page")
     with (workspace / "batch-review.html").open("xb") as page:
         page.write(html)
+    preview = pn("inspect-clip-batch", *batch_args, *plan_arg,
+                 "--preview-html", "review-playback.html")
+    preview_html = (workspace / "review-playback.html").read_bytes()
+    media_src = f'./{completed["outputFolder"]}/{completed["outputLeaf"]}'.encode()
+    need(preview["playableJobs"] == 1 and preview["draftApproved"] is False
+         and preview_html.count(b'<video controls preload="none"') == 1
+         and b"media-src file:" in preview_html and media_src in preview_html
+         and b"autoplay" not in preview_html and b"https://" not in preview_html,
+         "Unexpected local playback page")
     replay = pn("run-planned-clip", *execute_args,
                 "--ffmpeg", "nonexistent-ffmpeg", "--ffprobe", "nonexistent-ffprobe")
     need(replay["status"] == "already-verified-local", "Exact replay did not bypass media tools")
@@ -156,7 +165,7 @@ def main():
     need(handoff["status"] == "needs-operator-review" and handoff_doc["draftApproval"] is None,
          "Synthetic demo must not produce an approval")
     result = dict(syntheticOnly=True, candidateCount=ranked["candidateCount"], verifiedClipCount=1,
-                  exactReplayWithoutTools=True, sourcePreflightVerified=True, offlineReviewSha256=sha(workspace / "batch-review.html"),
+                  exactReplayWithoutTools=True, sourcePreflightVerified=True, playableReviewVerified=True, offlineReviewSha256=sha(workspace / "batch-review.html"),
                   captionsSha256=caption["captionsSha256"],
                   clipRevisionSha256=render["clipRevisionSha256"], draftApproved=False,
                   providerContacted=False, published=False)

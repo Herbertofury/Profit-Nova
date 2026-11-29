@@ -1300,6 +1300,41 @@ fn exercise_planned_execution(
     assert_eq!(fs::read(&actual).unwrap(), original_media);
     assert_eq!(fs::read(&actual_receipt).unwrap(), receipt_bytes);
 
+    for leaf in [
+        "../review-escape.html",
+        "review-x.html:stream",
+        "review-X.html",
+        "clip.html",
+    ] {
+        denied(
+            inspect_cli_mode(f, &plan, &["--preview-html", leaf]),
+            "fresh workspace filename",
+        );
+    }
+    let preview = inspect_cli_mode(f, &plan, &["--preview-html", "review-tested.html"]);
+    assert!(
+        preview.status.success(),
+        "{}",
+        String::from_utf8_lossy(&preview.stderr)
+    );
+    let result: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert_eq!(result["status"], "local-batch-preview-written");
+    assert_eq!(result["playableJobs"], 1);
+    assert_eq!(result["published"], false);
+    assert_eq!(result["draftApproved"], false);
+    let preview_path = f.path("review-tested.html");
+    let html = fs::read_to_string(&preview_path).unwrap();
+    assert!(html.contains("media-src file:"));
+    assert_eq!(html.matches("<video controls preload=\"none\"").count(), 1);
+    assert!(html.contains(&format!("src=\"./{actual_leaf}\"")));
+    assert!(!html.contains("autoplay") && !html.contains("https://") && !html.contains("<script"));
+    assert!(!html.contains("private-fixture-source"));
+    denied(
+        inspect_cli_mode(f, &plan, &["--preview-html", "review-tested.html"]),
+        "destination must be a new",
+    );
+    assert_eq!(fs::read_to_string(&preview_path).unwrap(), html);
+
     let existing = run_planned_clip(f, second_id, &plan, &no_tool, &no_tool);
     assert!(
         existing.status.success(),
@@ -1319,6 +1354,15 @@ fn exercise_planned_execution(
     wrong_media[0] ^= 1;
     fs::write(&actual, &wrong_media).unwrap();
     observed_batch(f, &plan, ["incomplete", "conflicting"]);
+    let conflict = inspect_cli_mode(f, &plan, &["--preview-html", "review-conflict.html"]);
+    assert!(conflict.status.success());
+    let result: Value = serde_json::from_slice(&conflict.stdout).unwrap();
+    assert_eq!(result["playableJobs"], 0);
+    assert!(
+        !fs::read_to_string(f.path("review-conflict.html"))
+            .unwrap()
+            .contains("<video")
+    );
     denied(
         run_planned_clip(f, second_id, &plan, &no_tool, &no_tool),
         "conflict with the exact local render receipt",
