@@ -17,6 +17,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Exercise offline launch notes export and import controls
+        if: runner.os == 'Linux'
+        run: node --experimental-vm-modules tests/launch_desk_browser.mjs
+      - name: Verify mounted Launch Desk import and storage in isolated Chromium
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/profit-nova-browser"
+          browser_python="$RUNNER_TEMP/profit-nova-browser/bin/python"
+          "$browser_python" -m pip install --disable-pip-version-check playwright==1.62.0
+          "$browser_python" -m playwright install --with-deps chromium
+          "$browser_python" tests/launch_desk_mounted.py
       - name: Exercise the portable CLI and format fixtures
         if: runner.os == 'Linux'
         run: cargo test --locked

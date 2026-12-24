@@ -26,7 +26,7 @@
       <div><p class="eyebrow mint-text">Recommended first route</p><strong>Payhip Free</strong><p>$0 upfront · $0 per month</p><p>5% platform fee per completed sale, plus your payment processor’s fees.</p><a href="https://payhip.com/pricing">Official pricing</a></div>
     </div>
   </section>
-  <noscript><p class="notice">The checklist can still be marked off for this visit. Forecast, saving, and export require JavaScript.</p></noscript>
+  <noscript><p class="notice">The checklist can still be marked off for this visit. Forecast, saving, import, and export require JavaScript.</p></noscript>
 
   <div class="launch-grid">
     <section class="card checklist-card" aria-labelledby="gate-title">
@@ -74,10 +74,12 @@
   </div>
 
   <section class="card local-desk" aria-labelledby="local-title">
-    <div><h2 id="local-title">Keep your launch notes</h2><p>Save to this browser only or download a JSON copy. Nothing is sent to a server. Don’t use local saving on a shared device.</p></div>
+    <div><h2 id="local-title">Keep your launch notes</h2><p>Save to this browser only or download a JSON copy. Import a previous export to restore those notes into this tab; recheck any payout before saving. Nothing is sent to a server. Don’t use local saving on a shared device.</p></div>
     <div class="actions">
       <button class="button primary" id="save-local" type="button" disabled>Save on this browser</button>
       <button class="button ghost" id="export-local" type="button" disabled>Export notes</button>
+      <button class="button ghost" id="import-local" type="button" disabled>Import notes</button>
+      <input id="import-file" type="file" accept=".json,application/json" hidden>
       <button class="button ghost erase" id="clear-local" type="button" disabled>Clear</button>
     </div>
     <p class="status" id="local-status" role="status"></p>
