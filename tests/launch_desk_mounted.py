@@ -187,15 +187,18 @@ def main():
                         b" " * 16385,
                     ]
                     page.evaluate("""() => {
-                      window.__fixtureStatusRevision=0;
-                      new MutationObserver(()=>window.__fixtureStatusRevision++).observe(
-                        document.getElementById('local-status'),{childList:true,characterData:true,subtree:true}
+                      const status=document.getElementById('local-status');
+                      let revision=0;
+                      status.dataset.fixtureRevision='0';
+                      new MutationObserver(()=>status.dataset.fixtureRevision=String(++revision)).observe(
+                        status,{childList:true,characterData:true,subtree:true}
                       );
                     }""")
                     for raw in invalid:
-                        revision = page.evaluate("window.__fixtureStatusRevision")
+                        status = page.locator("#local-status")
+                        revision = status.get_attribute("data-fixture-revision")
                         choose(page, raw)
-                        page.wait_for_function("n => window.__fixtureStatusRevision > n", arg=revision)
+                        expect(status).not_to_have_attribute("data-fixture-revision", revision)
                         expect(page.locator("#local-status")).to_contain_text("Import refused")
                         assert snapshot(page) == stable_tab
                         assert stored(page) == stable_bytes
@@ -210,29 +213,32 @@ def main():
                         return new Promise((resolve,reject)=>{
                           original.call(this).then(raw=>{
                             window.__completeFixtureRead = ()=>resolve(raw);
+                            document.getElementById('import-file').dataset.fixturePending='true';
                           },reject);
                         });
                       };
                     }""")
                     newer = {**original, "forecast": {**original["forecast"], "priceCents": 1100}, "receipt": None}
                     choose(page, original_bytes, filename="slow.json")
-                    page.wait_for_function("typeof window.__completeFixtureRead==='function'")
+                    expect(page.locator("#import-file")).to_have_attribute("data-fixture-pending","true")
                     choose(page, json.dumps(newer).encode(), confirm=True)
                     expect(page.locator("#price")).to_have_value("11.00")
                     page.evaluate("""async () => {
                       const complete=window.__completeFixtureRead;delete window.__completeFixtureRead;
+                      delete document.getElementById('import-file').dataset.fixturePending;
                       complete();await new Promise(requestAnimationFrame);
                     }""")
                     expect(page.locator("#price")).to_have_value("11.00")
                     assert stored(page) == stable_bytes
                     choose(page, original_bytes, filename="slow.json")
-                    page.wait_for_function("typeof window.__completeFixtureRead==='function'")
+                    expect(page.locator("#import-file")).to_have_attribute("data-fixture-pending","true")
                     page.once("dialog", lambda dialog: dialog.accept())
                     with page.expect_event("dialog"):
                         page.locator("#clear-local").click()
                     expect(page.locator("#local-status")).to_contain_text("Local notes cleared")
                     page.evaluate("""async () => {
                       const complete=window.__completeFixtureRead;delete window.__completeFixtureRead;
+                      delete document.getElementById('import-file').dataset.fixturePending;
                       complete();await new Promise(requestAnimationFrame);
                     }""")
                     expect(page.locator("#price")).to_have_value("")
