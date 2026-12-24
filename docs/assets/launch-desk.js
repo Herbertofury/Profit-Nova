@@ -44,11 +44,33 @@ export function cleanSaved(value) {
     receipt:ownerCheckedReceipt(receipt.date,receipt.amountCents,receipt.source === 'owner-reported, owner-checked received payout')
   }
 }
+const IMPORT_MAX_BYTES = 16 * 1024
+function exactKeys(value, keys) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key=>Object.hasOwn(value,key))
+}
+export function validateImportedNotes(value, today = todayLocal()) {
+  if (!exactKeys(value,['schemaVersion','currency','gates','forecast','receipt']) ||
+      value.schemaVersion !== 1 || value.currency !== 'USD' ||
+      !Array.isArray(value.gates) || value.gates.some(g=>!GATES.includes(g)) ||
+      new Set(value.gates).size !== value.gates.length) throw new Error('Expected a Profit Nova version 1 launch-notes export.')
+  const f=value.forecast, bounded=(n,max)=>n===null || (Number.isInteger(n)&&n>=0&&n<=max)
+  if (!exactKeys(f,['priceCents','processorRateBps','processorFixedCents']) ||
+      !bounded(f.priceCents,upperPrice) || !bounded(f.processorRateBps,upperRate) ||
+      !bounded(f.processorFixedCents,upperFixed)) throw new Error('Invalid forecast in launch notes.')
+  const r=value.receipt
+  if (r!==null && (!exactKeys(r,['date','amountCents','source']) ||
+      typeof r.date !== 'string' || r.source!=='owner-reported, owner-checked received payout' ||
+      !ownerCheckedReceipt(r.date,r.amountCents,true,today))) throw new Error('Invalid payout record in launch notes.')
+  return {schemaVersion:1,currency:'USD',gates:selectedGates(value.gates),forecast:{...f},receipt:r===null?null:{...r}}
+}
+
 if (typeof document !== 'undefined') {
   const id = name => document.getElementById(name)
   const gates = Array.from(document.querySelectorAll('[data-gate]'))
   const [price,rate,fixed,when,amount,verified] = ['price','rate','fixed','receipt-date','receipt-amount','receipt-verified'].map(id)
-  const [save,exportNotes,clear] = ['save-local','export-local','clear-local'].map(id)
+  const [save,exportNotes,importNotes,importFile,clear] = ['save-local','export-local','import-local','import-file','clear-local'].map(id)
+  let importTicket=0
   const [progress,platform,processor,net,note,actual,status] = ['gate-progress','platform-fee','processor-fee','net','forecast-note','receipt-state','local-status'].map(id)
   const money = cents => usd.format(cents / 100)
   const decimal = cents => cents === null ? '' : (cents / 100).toFixed(2)
@@ -89,7 +111,7 @@ if (typeof document !== 'undefined') {
     if (status.textContent) status.textContent=''
     render()
   })
-  for(const btn of [save,exportNotes,clear]) btn.disabled=false
+  for(const btn of [save,exportNotes,importNotes,clear]) btn.disabled=false
   try {
     const saved=cleanSaved(JSON.parse(localStorage.getItem(STORAGE_KEY)))
     if(saved) {
@@ -116,8 +138,34 @@ if (typeof document !== 'undefined') {
     setTimeout(()=>URL.revokeObjectURL(url),1000)
     status.textContent='Export prepared. Unconfirmed payouts are not included.'
   })
+  importNotes.addEventListener('click',()=>importFile.click())
+  importFile.addEventListener('change',async()=>{
+    const ticket=++importTicket, file=importFile.files?.[0]
+    importFile.value=''
+    if(!file) return
+    try {
+      if(file.size>IMPORT_MAX_BYTES) throw new Error('Launch notes must be no larger than 16 KiB.')
+      const raw=await file.text()
+      if(ticket!==importTicket) return
+      let parsed
+      try { parsed=JSON.parse(raw) } catch { throw new Error('Launch notes must contain valid JSON.') }
+      const state=validateImportedNotes(parsed)
+      if(!window.confirm('Replace the launch notes in this tab with the selected file? Saved browser notes will not change until you save. Any imported payout must be checked again.')) return
+      // Imported payout amounts are a draft, not a new attestation by the
+      // current operator. Never include one in another export until rechecked.
+      hydrate({...state,receipt:null})
+      if(state.receipt) {
+        when.value=state.receipt.date;amount.value=decimal(state.receipt.amountCents)
+        verified.checked=false;render()
+      }
+      status.textContent='Imported into this tab only. Review the notes and recheck any payout before saving or exporting.'
+    } catch(e) {
+      if(ticket===importTicket) status.textContent='Import refused. '+e.message+' Current notes are unchanged.'
+    }
+  })
   clear.addEventListener('click',()=>{
     if(!window.confirm('Clear the checklist, forecast and payout notes from this tab and this browser? Exported files are not affected.')) return
+    ++importTicket
     try { localStorage.removeItem(STORAGE_KEY) } catch {
       hydrate(null)
       status.textContent='Cleared this tab. Browser storage could not be reached.'

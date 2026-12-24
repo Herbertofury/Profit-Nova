@@ -34,7 +34,8 @@
 .receipt-card .check{margin-top:.4rem}
 .actual{color:var(--lilac);font-weight:700;padding:.35rem 0}
 .local-desk{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.45rem .9rem;align-items:center;margin-top:.9rem}
-.local-desk .actions{margin:0;align-items:flex-start}
+.local-desk .actions{margin:0;align-items:flex-start;max-width:24rem}
+.local-desk input[hidden]{display:none}
 .local-desk .status{grid-column:1/-1;margin:0}.local-desk h2{font-size:1.45rem}.erase{color:var(--peach)}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
 @media(max-width:52rem){.local-desk{grid-template-columns:1fr}}

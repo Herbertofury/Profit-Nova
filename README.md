@@ -4,6 +4,15 @@ A local-first operations workspace for turning research into real, reviewable wo
 
 **Start here:** [Project wiki](https://github.com/Herbertofury/Profit-Nova/wiki) · [Build status and roadmap](https://github.com/Herbertofury/Profit-Nova/issues) · [Integration evidence](research/INTEGRATION-MATRIX.md)
 
+## Launch Desk
+
+The [Launch Desk](https://herbertofury.github.io/Profit-Nova/launch-desk.html) tracks six launch
+checks, explicitly entered per-sale cost estimates and optional owner-reported payouts without
+connecting an account. Save locally, export a JSON copy, or import a version 1 launch-notes export
+into the current tab after confirmation. Imports do not replace saved browser notes until you
+explicitly save, and imported payout amounts stay unconfirmed until you check your records again.
+Keep exports private; no account, transaction or customer identifiers belong in the file.
+
 ## Creator Studio CLI
 
 The local CLI produces an editable shot list, draft WebVTT captions, a printable HTML handout and its Typst source, plus a SHA-256 verification manifest. It does not record, publish or connect to accounts. A separate offline command cuts an existing, rights-reviewed local MP4 into a verified vertical draft using explicitly selected FFmpeg tools. Export an optional WebVTT sidecar from text and timing you reviewed against that exact clip, then turn rights and disclosure checks into a private handoff. To find possible in/out points in quiet footage, rank local visual activity without a speech model and plan a private batch from the windows you review, and explicitly render one job or inspect the whole local batch as JSON or a collapsible offline browser report without starting work.
