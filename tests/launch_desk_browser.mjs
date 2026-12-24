@@ -13,21 +13,27 @@ class Control {
   async fire(type){await this.listeners.get(type)?.()}
   click(){this.clicks++;return this.fire('click')}
 }
-async function setup(initial=null,denied=false){
+async function setup(initial=null,denied=false,initialClock=null){
   const controls=Object.fromEntries(ids.map(id=>[id,new Control()]))
   const gates=gateNames.map(gate=>Object.assign(new Control(),{dataset:{gate}}))
   const storage=new Map(initial===null?[]:[[key,initial]]),confirmations=[]
-  let confirmation=true,capturedBlob
-  const document={getElementById:id=>controls[id],querySelectorAll:()=>gates,body:{append(){}},createElement:()=>({click(){},remove(){}})}
+  let confirmation=true,capturedBlob,clock=initialClock
+  class FixtureDate extends Date {
+    constructor(...args){super(...(args.length?args:clock===null?[]:[clock]))}
+  }
+  const docEvents=new Map()
+  const document={getElementById:id=>controls[id],querySelectorAll:()=>gates,body:{append(){}},addEventListener:(type,fn)=>docEvents.set(type,fn),createElement:()=>({click(){},remove(){}})}
   const localStorage={
     getItem:k=>{if(denied)throw Error('denied');return storage.get(k)??null},
     setItem:(k,v)=>{if(denied)throw Error('denied');storage.set(k,v)},
     removeItem:k=>{if(denied)throw Error('denied');storage.delete(k)},
   }
-  const context=vm.createContext({document,localStorage,window:{confirm:message=>{confirmations.push(message);return confirmation}},Blob,URL:{createObjectURL:blob=>{capturedBlob=blob;return 'blob:fixture'},revokeObjectURL(){}},setTimeout:()=>0})
+  const context=vm.createContext({Date:FixtureDate,document,localStorage,window:{confirm:message=>{confirmations.push(message);return confirmation}},Blob,URL:{createObjectURL:blob=>{capturedBlob=blob;return 'blob:fixture'},revokeObjectURL(){}},setTimeout:()=>0})
   const mod=new vm.SourceTextModule(source,{context})
   await mod.link(()=>{throw Error('Unexpected import')});await mod.evaluate()
   return {controls,gates,storage,confirmations,ns:mod.namespace,allow:value=>{confirmation=value},
+    clock:value=>{clock=value},
+    visible:()=>docEvents.get('visibilitychange')?.(),
     async set(id,value){controls[id].value=value;await controls[id].fire('input')},
     async choose(file){controls['import-file'].files=[file];controls['import-file'].value='fixture.json';await controls['import-file'].fire('change')},
     async exported(){await controls['export-local'].click();return JSON.parse(await capturedBlob.text())},
@@ -110,3 +116,31 @@ assert.equal((await blocked.exported()).forecast.priceCents,700)
 await blocked.controls['save-local'].click()
 assert.match(blocked.controls['local-status'].textContent,/Browser saving is unavailable/)
 console.log('PASS in-tab import/export works without browser storage')
+
+const rollover=await setup(null,false,new Date(2025,11,31,23,59).getTime())
+const dateControl=rollover.controls['receipt-date']
+assert.equal(dateControl.max,'2025-12-31')
+await rollover.set('receipt-date','2025-12-31');await rollover.set('receipt-amount','12.34')
+rollover.controls['receipt-verified'].checked=true;await rollover.controls['receipt-verified'].fire('input')
+rollover.clock(new Date(2026,0,1,0,1).getTime())
+await dateControl.fire('focus')
+assert.equal(dateControl.max,'2026-01-01')
+assert.equal(rollover.controls['receipt-verified'].checked,true)
+assert.match(rollover.controls['receipt-state'].textContent,/received on 2025-12-31/)
+await rollover.set('receipt-date','2026-01-01')
+assert.equal(rollover.controls['receipt-verified'].checked,false)
+rollover.controls['receipt-verified'].checked=true;await rollover.controls['receipt-verified'].fire('input')
+assert.equal((await rollover.exported()).receipt.date,'2026-01-01')
+rollover.clock(new Date(2025,11,31,23,59).getTime())
+rollover.visible()
+assert.equal(dateControl.max,'2025-12-31')
+assert.match(rollover.controls['receipt-state'].textContent,/Not recorded/)
+assert.equal((await rollover.exported()).receipt,null)
+assert.equal(rollover.storage.has(key),false)
+rollover.clock(new Date(2026,0,1,0,1).getTime())
+await dateControl.fire('pointerdown')
+assert.equal(dateControl.max,'2026-01-01')
+rollover.clock(new Date(2026,0,2,0,1).getTime())
+await dateControl.fire('keydown')
+assert.equal(dateControl.max,'2026-01-02')
+console.log('PASS receipt date refresh on local midnight and clock correction without storage writes')
