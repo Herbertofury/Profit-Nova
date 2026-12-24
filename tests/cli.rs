@@ -179,3 +179,68 @@ fn writes_and_verifies_real_pdf_with_explicit_typst() {
     f.write("first/handout.pdf", "%PDF-fake\n%%EOF\n");
     assert!(!f.cli(&["verify", "first"]).status.success());
 }
+
+#[test]
+fn bundle_manifest_refuses_duplicate_decoded_filenames_without_writes() {
+    let f = Fixture::new();
+    f.write("brief.json", EXAMPLE);
+    assert!(f.cli(&["bundle", "brief.json", "unique"]).status.success());
+    assert!(f.cli(&["verify", "unique"]).status.success());
+    let root = f.0.join("unique");
+    let manifest_path = root.join("manifest.json");
+    let original = fs::read_to_string(&manifest_path).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&original).unwrap();
+    let files = parsed["files"].as_object().unwrap();
+    let exact = files["shot-list.txt"].clone();
+    let wrong = serde_json::json!({"bytes": 0, "sha256": "0".repeat(64)});
+    let snapshot: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path != &manifest_path)
+        .map(|path| {
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    for (key, value) in [
+        (r#""shot-list.txt""#, wrong.clone()),
+        (r#""shot-list.txt""#, exact.clone()),
+        (r#""shot-list\u002etxt""#, wrong),
+        (r#""shot-list\u002etxt""#, exact),
+    ] {
+        // The valid original entry remains last; a last-wins map hides the duplicate.
+        let altered = original.replacen(
+            r#""files": {"#,
+            &format!(r#""files": {{{key}: {value},"#),
+            1,
+        );
+        assert_ne!(altered, original);
+        fs::write(&manifest_path, &altered).unwrap();
+        let rejected = f.cli(&["verify", "unique"]);
+        assert!(!rejected.status.success(), "{key}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr)
+                .contains("duplicate bundle manifest filename")
+        );
+        assert_eq!(fs::read_to_string(&manifest_path).unwrap(), altered);
+        for (path, bytes) in &snapshot {
+            assert_eq!(&fs::read(path).unwrap(), bytes);
+        }
+    }
+    // A unique map may have any order; bytes of the generated bundle are still valid.
+    let reversed = files
+        .iter()
+        .rev()
+        .map(|(name, entry)| format!("{}: {entry}", serde_json::to_string(name).unwrap()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let reordered = format!(
+        r#"{{"renderer":"print-html","files":{{{reversed}}},"schemaVersion":1}}"#
+    );
+    fs::write(&manifest_path, &reordered).unwrap();
+    assert!(f.cli(&["verify", "unique"]).status.success());
+    assert_eq!(fs::read_to_string(&manifest_path).unwrap(), reordered);
+    fs::write(&manifest_path, &original).unwrap();
+    assert!(f.cli(&["verify", "unique"]).status.success());
+    assert_eq!(fs::read_to_string(&manifest_path).unwrap(), original);
+}

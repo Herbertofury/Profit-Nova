@@ -66,7 +66,38 @@ struct FileEntry {
 struct Manifest {
     schema_version: u8,
     renderer: String,
+    #[serde(deserialize_with = "unique_manifest_files")]
     files: BTreeMap<String, FileEntry>,
+}
+
+fn unique_manifest_files<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, FileEntry>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct UniqueFiles;
+    impl<'de> serde::de::Visitor<'de> for UniqueFiles {
+        type Value = BTreeMap<String, FileEntry>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map of unique bundle filenames")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut files = BTreeMap::new();
+            while let Some((name, entry)) = map.next_entry::<String, FileEntry>()? {
+                if files.insert(name, entry).is_some() {
+                    return Err(serde::de::Error::custom("duplicate bundle manifest filename"));
+                }
+            }
+            Ok(files)
+        }
+    }
+    deserializer.deserialize_map(UniqueFiles)
 }
 
 fn fail<T>(message: &str) -> Result<T> {
