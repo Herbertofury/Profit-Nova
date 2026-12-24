@@ -86,13 +86,25 @@ def main():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(headless=True)
 
-                def open_desk(width=1280, height=900, denied=False):
+                def open_desk(width=1280, height=900, denied=False, date_fixture=False):
                     ctx = browser.new_context(viewport={"width": width, "height": height}, accept_downloads=True)
                     # Serve only exact reviewed source files; external requests,
                     # accounts, payment providers and local user profiles are excluded.
                     allowed = {origin + route for route in FILES}
                     ctx.route("**/*", lambda route: route.continue_()
                               if route.request.url in allowed else route.abort())
+                    if date_fixture:
+                        ctx.add_init_script("""
+                          const OriginalDate=Date;
+                          let current=new OriginalDate(2025,11,31,23,59).getTime();
+                          window.__setFixtureDate=(year,month,day)=>{
+                            current=new OriginalDate(year,month-1,day,0,1).getTime();
+                          };
+                          window.Date=class extends OriginalDate {
+                            constructor(...args){super(...(args.length?args:[current]));}
+                            static now(){return current;}
+                          };
+                        """)
                     if denied:
                         ctx.add_init_script("""
                           for(const method of ['getItem','setItem','removeItem']){
@@ -258,6 +270,48 @@ def main():
                     expect(page.locator("#local-status")).to_contain_text("Browser saving is unavailable")
                     assert page.evaluate("Object.entries(localStorage)") == []
                     cases.append("synthetic storage denial still permits in-tab import/export")
+                finally:
+                    ctx.close()
+
+                ctx, page = open_desk(date_fixture=True)
+                try:
+                    date = page.locator("#receipt-date")
+                    amount = page.locator("#receipt-amount")
+                    verified = page.locator("#receipt-verified")
+                    expect(date).to_have_attribute("max", "2025-12-31")
+                    date.fill("2025-12-31")
+                    amount.fill("12.34")
+                    verified.check()
+                    expect(page.locator("#receipt-state")).to_contain_text("received on 2025-12-31")
+
+                    page.evaluate("window.__setFixtureDate(2026,1,1)")
+                    date.focus()
+                    expect(date).to_have_attribute("max", "2026-01-01")
+                    expect(verified).to_be_checked()
+                    date.fill("2026-01-01")
+                    assert not date.evaluate("el => el.validity.rangeOverflow")
+                    expect(verified).not_to_be_checked()
+                    verified.check()
+                    assert json.loads(export(page))["receipt"]["date"] == "2026-01-01"
+
+                    date.fill("2026-01-02")
+                    assert date.evaluate("el => el.validity.rangeOverflow")
+                    verified.check()
+                    expect(page.locator("#receipt-state")).to_contain_text("Not recorded")
+                    assert json.loads(export(page))["receipt"] is None
+
+                    date.fill("2026-01-01")
+                    verified.check()
+                    page.evaluate("""() => {
+                      window.__setFixtureDate(2025,12,31);
+                      document.dispatchEvent(new Event('visibilitychange'));
+                    }""")
+                    expect(date).to_have_attribute("max", "2025-12-31")
+                    assert date.evaluate("el => el.validity.rangeOverflow")
+                    expect(page.locator("#receipt-state")).to_contain_text("Not recorded")
+                    assert json.loads(export(page))["receipt"] is None
+                    assert stored(page) is None
+                    cases.append("local-midnight range refresh and clock correction preserve payout recheck and storage")
                 finally:
                     ctx.close()
 

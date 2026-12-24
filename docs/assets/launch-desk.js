@@ -76,7 +76,6 @@ if (typeof document !== 'undefined') {
   const decimal = cents => cents === null ? '' : (cents / 100).toFixed(2)
   const fields = [price,rate,fixed,when,amount,verified,...gates]
   const defaultNote = note.textContent
-  when.max = todayLocal()
   const record = () => {
     const priceCents=parseDecimal(price.value,upperPrice), processorRateBps=parseDecimal(rate.value,upperRate), processorFixedCents=parseDecimal(fixed.value,upperFixed)
     return { schemaVersion:1, currency:'USD', gates:gates.filter(g=>g.checked).map(g=>g.dataset.gate),
@@ -85,6 +84,7 @@ if (typeof document !== 'undefined') {
     }
   }
   function render() {
+    when.max = todayLocal()
     const state=record()
     progress.value=`${state.gates.length} / ${GATES.length} checked`
     const { priceCents,processorRateBps,processorFixedCents }=state.forecast
@@ -106,6 +106,9 @@ if (typeof document !== 'undefined') {
     when.value=r?.date || '';amount.value=decimal(r?.amountCents ?? null);verified.checked=Boolean(r)
     render()
   }
+  // A long-lived tab must use today's local date, not the date at page load.
+  for(const event of ['focus','pointerdown','keydown']) when.addEventListener(event,render)
+  document.addEventListener('visibilitychange',()=>{ if(!document.hidden) render() })
   for(const el of fields) el.addEventListener('input',()=>{
     if (el === when || el === amount) verified.checked=false
     if (status.textContent) status.textContent=''
